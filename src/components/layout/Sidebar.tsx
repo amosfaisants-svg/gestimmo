@@ -19,7 +19,8 @@ import {
   Settings,
   Menu,
   X,
-  LogOut
+  LogOut,
+  History
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -36,6 +37,7 @@ const allNavItems = [
   { name: "Résiliations", href: "/app/resiliations", icon: DoorOpen, moduleKey: "baux" as const, adminOnly: true },
   { name: "Gérants", href: "/app/gerants", icon: UserCog, moduleKey: "parametres" as const, adminOnly: true },
   { name: "Rapports", href: "/app/rapports", icon: BarChart3, moduleKey: "paiements" as const, adminOnly: true },
+  { name: "Historique connexions", href: "/app/connexions", icon: History, moduleKey: "parametres" as const, adminOnly: true },
   { name: "Notifications", href: "/app/notifications", icon: Bell, moduleKey: null },
   { name: "Paramètres", href: "/app/parametres", icon: Settings, moduleKey: "parametres" as const, adminOnly: true },
 ];

@@ -1,5 +1,7 @@
 "use client";
 
+import { recordConnectionEvent, resolveConnectionCategory } from "./connectionHistory";
+
 export type PortalType = 'SUPER_ADMIN' | 'ADMIN' | 'LOCATAIRE' | 'PROPRIETAIRE';
 
 export interface AuthSessionUser {
@@ -28,6 +30,7 @@ const COMPANY_SCOPED_KEYS = [
   "gestimmo_equipe",
   "gestimmo_notifications",
   "gestimmo_messages",
+  "gestimmo_connection_history",
   "gestimmo_company_info",
 ];
 
@@ -369,6 +372,30 @@ export function clearPortalSession(portal: PortalType): void {
   if (typeof window === "undefined") return;
 
   try {
+    // 0. Enregistrer la déconnexion dans l'historique avant suppression de session (hors SUPER_ADMIN)
+    if (portal !== "SUPER_ADMIN") {
+      const existingSession = getPortalSession(portal);
+      if (existingSession && existingSession.name) {
+        const resolved = resolveConnectionCategory(portal, existingSession.role);
+        const ctxParts = [existingSession.unit, existingSession.property].filter(
+          (v: any) => v && v !== "-"
+        );
+        recordConnectionEvent({
+          companyId: existingSession.companyId || existingSession.company_id,
+          userId: existingSession.id,
+          userName: existingSession.name,
+          userLogin: existingSession.login || existingSession.email || existingSession.phone || "",
+          userPhone: existingSession.phone || "",
+          userType: resolved.userType,
+          roleLabel: resolved.roleLabel,
+          portal: resolved.portalPath,
+          contextInfo: ctxParts.length > 0 ? ctxParts.join(" • ") : undefined,
+          action: "DECONNEXION",
+          status: "SUCCÈS",
+        });
+      }
+    }
+
     // 1. Clear tab-level sessionStorage if this tab belongs to this portal
     if (sessionStorage.getItem("gestimmo_tab_portal") === portal) {
       sessionStorage.removeItem("gestimmo_tab_portal");

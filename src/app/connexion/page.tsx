@@ -10,6 +10,7 @@ import { authenticateCompanyUserAsync } from "@/lib/companyCredentials";
 import { authenticateSuperAdmin, isAgencySuspendedForUser, isSuperAdminMenuAllowedForAgency } from "@/lib/superAdminService";
 import { setPortalSession, getPortalSession, clearPortalSession } from "@/lib/authSession";
 import { invalidateDatabaseCache, loadAllDataFromDatabase } from "@/lib/dataService";
+import { recordConnectionEvent, resolveConnectionCategory } from "@/lib/connectionHistory";
 
 export default function ConnexionPage() {
   const router = useRouter();
@@ -72,6 +73,19 @@ export default function ConnexionPage() {
       const owner = await authenticateProprietaireAsync(loginInput, passwordInput);
       if (owner) {
         if (owner.accountStatus === "Inactif") {
+          recordConnectionEvent({
+            companyId: (owner as any).companyId,
+            userId: owner.id,
+            userName: owner.name,
+            userLogin: owner.login || owner.email || loginInput,
+            userPhone: owner.phone,
+            userType: "PROPRIETAIRE",
+            roleLabel: "Propriétaire",
+            portal: "/proprietaire",
+            action: "CONNEXION",
+            status: "REFUSÉ",
+            reason: "Compte désactivé",
+          });
           setErrorMsg("Ce compte Espace Propriétaire a été désactivé. Veuillez contacter votre gestionnaire.");
           setIsLoading(false);
           return;
@@ -82,6 +96,18 @@ export default function ConnexionPage() {
         };
         invalidateDatabaseCache();
         setPortalSession("PROPRIETAIRE", ownerUser);
+        recordConnectionEvent({
+          companyId: (owner as any).companyId,
+          userId: owner.id,
+          userName: owner.name,
+          userLogin: owner.login || owner.email || loginInput,
+          userPhone: owner.phone,
+          userType: "PROPRIETAIRE",
+          roleLabel: "Propriétaire",
+          portal: "/proprietaire",
+          action: "CONNEXION",
+          status: "SUCCÈS",
+        });
         await loadAllDataFromDatabase(true);
         router.replace("/proprietaire");
         return;
@@ -90,7 +116,22 @@ export default function ConnexionPage() {
       // 4. Authentification Locataire (Locale + Supabase temps réel multi-appareils)
       const tenant = await authenticateLocataireAsync(loginInput, passwordInput);
       if (tenant) {
+        const tenantCtx = [tenant.unit, tenant.property].filter((v) => v && v !== "-").join(" • ");
         if (tenant.accountStatus === "Inactif") {
+          recordConnectionEvent({
+            companyId: (tenant as any).companyId,
+            userId: tenant.id,
+            userName: tenant.name,
+            userLogin: tenant.login || tenant.email || loginInput,
+            userPhone: tenant.phone,
+            userType: "LOCATAIRE",
+            roleLabel: "Locataire",
+            portal: "/locataire",
+            contextInfo: tenantCtx || undefined,
+            action: "CONNEXION",
+            status: "REFUSÉ",
+            reason: "Compte désactivé",
+          });
           setErrorMsg("Ce compte Espace Locataire a été désactivé. Veuillez contacter votre gestionnaire.");
           setIsLoading(false);
           return;
@@ -101,6 +142,19 @@ export default function ConnexionPage() {
         };
         invalidateDatabaseCache();
         setPortalSession("LOCATAIRE", tenantUser);
+        recordConnectionEvent({
+          companyId: (tenant as any).companyId,
+          userId: tenant.id,
+          userName: tenant.name,
+          userLogin: tenant.login || tenant.email || loginInput,
+          userPhone: tenant.phone,
+          userType: "LOCATAIRE",
+          roleLabel: "Locataire",
+          portal: "/locataire",
+          contextInfo: tenantCtx || undefined,
+          action: "CONNEXION",
+          status: "SUCCÈS",
+        });
         await loadAllDataFromDatabase(true);
         router.replace("/locataire");
         return;
@@ -109,7 +163,21 @@ export default function ConnexionPage() {
       // 5. Authentification Agence / Collaborateurs (Administrateurs, Gérants, Gestionnaires, Comptables, Agents)
       const companyUser = await authenticateCompanyUserAsync(loginInput, passwordInput);
       if (companyUser) {
+        const resolvedRole = resolveConnectionCategory("ADMIN", companyUser.role);
         if (companyUser.status === "Inactif") {
+          recordConnectionEvent({
+            companyId: companyUser.companyId,
+            userId: companyUser.id,
+            userName: companyUser.name,
+            userLogin: companyUser.login || companyUser.email || loginInput,
+            userPhone: companyUser.phone,
+            userType: resolvedRole.userType,
+            roleLabel: resolvedRole.roleLabel,
+            portal: "/app",
+            action: "CONNEXION",
+            status: "REFUSÉ",
+            reason: "Compte désactivé ou suspendu",
+          });
           setErrorMsg("Ce compte utilisateur ou l'abonnement de votre agence a été suspendu. Veuillez contacter l'administration.");
           setIsLoading(false);
           return;
@@ -125,6 +193,18 @@ export default function ConnexionPage() {
           clearPortalSession("SUPER_ADMIN");
         }
         setPortalSession("ADMIN", { ...companyUser, userRole: roleKey });
+        recordConnectionEvent({
+          companyId: companyUser.companyId,
+          userId: companyUser.id,
+          userName: companyUser.name,
+          userLogin: companyUser.login || companyUser.email || loginInput,
+          userPhone: companyUser.phone,
+          userType: resolvedRole.userType,
+          roleLabel: resolvedRole.roleLabel,
+          portal: "/app",
+          action: "CONNEXION",
+          status: "SUCCÈS",
+        });
         await loadAllDataFromDatabase(true);
         router.replace("/app");
         return;

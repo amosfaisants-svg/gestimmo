@@ -13,6 +13,7 @@ import { IncidentDetailModal } from "@/components/ui/IncidentDetailModal";
 import { getMessagesForUser, markMessageAsRead, UserMessage } from "@/lib/messagesService";
 import { MessageDetailModal } from "@/components/ui/MessageDetailModal";
 import { isOnlinePaymentEnabledForTenant } from "@/lib/portalSettings";
+import { getStoredCompanyInfo, fetchCompanyFromSupabase, CompanyInfo, defaultCompanyInfo } from "@/lib/companyInfo";
 
 
 const formatFCFA = (amount: number | string) => {
@@ -76,6 +77,7 @@ export default function LocataireDashboard() {
   const [recentIncidents, setRecentIncidents] = useState<any[]>([]);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [isOnlinePaymentEnabled, setIsOnlinePaymentEnabled] = useState<boolean>(true);
+  const [companyInfo, setCompanyInfo] = useState<CompanyInfo>(defaultCompanyInfo);
   const [selectedIncidentForModal, setSelectedIncidentForModal] = useState<any | null>(null);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
 
@@ -87,6 +89,7 @@ export default function LocataireDashboard() {
 
   useEffect(() => {
     // Synchronisation immédiate côté client avant l'appel asynchrone (évite toute erreur d'hydratation SSR)
+    setCompanyInfo(getStoredCompanyInfo());
     const initialUser = getPortalSession("LOCATAIRE");
     const initialOnlinePayAllowed = isOnlinePaymentEnabledForTenant(initialUser);
     setIsOnlinePaymentEnabled(initialOnlinePayAllowed);
@@ -96,6 +99,12 @@ export default function LocataireDashboard() {
 
     const initData = async () => {
       await loadAllDataFromDatabase();
+      const freshCompany = await fetchCompanyFromSupabase();
+      if (freshCompany) {
+        setCompanyInfo(freshCompany);
+      } else {
+        setCompanyInfo(getStoredCompanyInfo());
+      }
 
       // Read logged-in locataire
       let user: any = getPortalSession("LOCATAIRE");
@@ -259,6 +268,7 @@ export default function LocataireDashboard() {
   window.addEventListener("gestimmo_paiements_updated", handleUpdate);
   window.addEventListener("gestimmo_messages_updated", handleUpdate);
   window.addEventListener("gestimmo_portal_settings_updated", handleUpdate);
+  window.addEventListener("gestimmo_company_updated", handleUpdate);
 
   return () => {
     window.removeEventListener("storage", handleUpdate);
@@ -266,6 +276,7 @@ export default function LocataireDashboard() {
     window.removeEventListener("gestimmo_paiements_updated", handleUpdate);
     window.removeEventListener("gestimmo_messages_updated", handleUpdate);
     window.removeEventListener("gestimmo_portal_settings_updated", handleUpdate);
+    window.removeEventListener("gestimmo_company_updated", handleUpdate);
   };
   }, []);
 
@@ -594,8 +605,13 @@ export default function LocataireDashboard() {
               </div>
               <div className="pt-4 border-t border-app-border">
                 <p className="text-xs text-gray-500 mb-1">Agence Gestionnaire</p>
-                <p className="text-sm font-bold text-gray-900">GESTIMMO</p>
-                <p className="text-xs text-gray-500 mt-1">+225 01 02 03 04 05</p>
+                <p className="text-sm font-bold text-gray-900">{companyInfo.name || "GESTIMMO"}</p>
+                {companyInfo.phone && (
+                  <p className="text-xs text-gray-600 font-medium mt-1">{companyInfo.phone}</p>
+                )}
+                {companyInfo.email && (
+                  <p className="text-xs text-gray-500 mt-0.5 truncate" title={companyInfo.email}>{companyInfo.email}</p>
+                )}
               </div>
             </div>
           </div>
