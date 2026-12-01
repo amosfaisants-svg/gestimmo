@@ -23,7 +23,8 @@ import {
   MessageSquare,
   Send,
   User,
-  Clock
+  Clock,
+  Printer
 } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { formatFCFA } from "@/lib/utils";
@@ -31,6 +32,7 @@ import { loadAllDataFromDatabase } from "@/lib/dataService";
 import { IncidentDetailModal } from "@/components/ui/IncidentDetailModal";
 import { SendMessageModal } from "@/components/ui/SendMessageModal";
 import { MessageDetailModal } from "@/components/ui/MessageDetailModal";
+import { RentReminderPdfModal } from "@/components/ui/RentReminderPdfModal";
 import { getStoredMessages, UserMessage, markMessageAsRead, deleteMessage } from "@/lib/messagesService";
 
 export interface SystemNotification {
@@ -117,6 +119,7 @@ export default function NotificationsPage() {
   // Messages state
   const [messagesList, setMessagesList] = useState<UserMessage[]>([]);
   const [isSendMessageModalOpen, setIsSendMessageModalOpen] = useState(false);
+  const [isRentReminderModalOpen, setIsRentReminderModalOpen] = useState(false);
   const [selectedMessageForDetail, setSelectedMessageForDetail] = useState<UserMessage | null>(null);
   const [isMessageDetailModalOpen, setIsMessageDetailModalOpen] = useState(false);
 
@@ -710,6 +713,14 @@ export default function NotificationsPage() {
           )}
 
           <button
+            onClick={() => setIsRentReminderModalOpen(true)}
+            className="bg-primary/10 border border-primary/25 text-primary px-3.5 py-2 rounded-lg text-sm font-medium hover:bg-primary hover:text-white transition-colors flex items-center shadow-sm"
+            title="Générer et imprimer les avis officiels de rappel de loyer (PDF) pour les locataires devant payer avant le 10 du mois"
+          >
+            <Printer className="h-4 w-4 mr-1.5" /> Rappel loyer (PDF)
+          </button>
+
+          <button
             onClick={() => setIsSendMessageModalOpen(true)}
             className="bg-primary text-white px-3.5 py-2 rounded-lg text-sm font-medium hover:bg-primary/90 transition-colors flex items-center shadow-sm"
             title="Envoyer un message à un locataire, gérant ou propriétaire"
@@ -1204,6 +1215,13 @@ export default function NotificationsPage() {
           </div>
         </div>
       )}
+
+      {/* Modal Avis Officiel de Rappel de Loyer (PDF & Impression) */}
+      <RentReminderPdfModal
+        isOpen={isRentReminderModalOpen}
+        onClose={() => setIsRentReminderModalOpen(false)}
+        onGenerated={(msg) => showToast(msg)}
+      />
 
       {/* Modal Envoyer un message */}
       <SendMessageModal

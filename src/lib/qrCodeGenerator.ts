@@ -182,11 +182,9 @@ export function buildReceiptQrPayload(input: ReceiptQrInput): string {
 }
 
 /**
- * Génère de manière 100% synchrone une image Data URL (PNG sur navigateur, SVG en fallback)
- * représentant le QR code de la quittance, compatible avec html2pdf.js et window.print().
+ * Rend un texte arbitraire en QR Code PNG (navigateur) ou SVG (fallback) de façon synchrone.
  */
-export function generateReceiptQrDataUrl(input: ReceiptQrInput, pixelSize: number = 240): string {
-  const text = buildReceiptQrPayload(input);
+function renderQrTextToDataUrl(text: string, pixelSize: number = 240): string {
   try {
     const qr = QRCode.create(text, { errorCorrectionLevel: "L" });
     const modules = qr.modules;
@@ -233,4 +231,93 @@ export function generateReceiptQrDataUrl(input: ReceiptQrInput, pixelSize: numbe
     console.error("Erreur génération QR code:", err);
     return "";
   }
+}
+
+/**
+ * Génère de manière 100% synchrone une image Data URL (PNG sur navigateur, SVG en fallback)
+ * représentant le QR code de la quittance, compatible avec html2pdf.js et window.print().
+ */
+export function generateReceiptQrDataUrl(input: ReceiptQrInput, pixelSize: number = 240): string {
+  const text = buildReceiptQrPayload(input);
+  return renderQrTextToDataUrl(text, pixelSize);
+}
+
+export interface ReminderQrInput {
+  reminderRef: string;
+  propertyName: string;
+  propertyAddress?: string;
+  ownerName?: string;
+  unitDisplay: string;
+  tenantName: string;
+  tenantPhone?: string;
+  periodDue: string;
+  lastPaymentRef?: string;
+  lastPaymentAmount?: number;
+  lastPaymentPeriod?: string;
+  lastPaymentDate?: string;
+}
+
+/**
+ * Construit le texte lisible affiché au scan du QR code d'un avis de rappel de loyer :
+ * informations du bien, du locataire, référence et montant du dernier loyer payé.
+ */
+export function buildReminderQrPayload(input: ReminderQrInput): string {
+  const propFull = [input.propertyName, input.propertyAddress]
+    .filter(Boolean)
+    .join(" - ");
+
+  const hasLastPayment = Boolean(
+    input.lastPaymentRef &&
+      input.lastPaymentRef !== "Aucun" &&
+      input.lastPaymentRef !== "-"
+  );
+
+  const lines: string[] = [
+    "AVIS OFFICIEL DE RAPPEL LOYER",
+    `Ref avis : ${toCleanAscii(input.reminderRef)}`,
+    `Bien : ${toCleanAscii(propFull || "-")}`,
+    `Logement : ${toCleanAscii(input.unitDisplay)}`,
+  ];
+
+  if (input.ownerName) {
+    lines.push(`Bailleur : ${toCleanAscii(input.ownerName)}`);
+  }
+
+  lines.push(`Locataire : ${toCleanAscii(input.tenantName)}`);
+  if (input.tenantPhone) {
+    lines.push(`Tel : ${toCleanAscii(input.tenantPhone)}`);
+  }
+
+  lines.push(`Echeance due : ${toCleanAscii(input.periodDue)}`);
+
+  if (hasLastPayment) {
+    lines.push(`Ref dernier loyer paye : ${toCleanAscii(input.lastPaymentRef || "-")}`);
+    lines.push(
+      `Montant dernier loyer : ${toCleanAscii(
+        formatAmountFCFA(input.lastPaymentAmount || 0)
+      )}`
+    );
+    if (input.lastPaymentPeriod) {
+      lines.push(`Periode dernier loyer : ${toCleanAscii(input.lastPaymentPeriod)}`);
+    }
+    if (input.lastPaymentDate) {
+      lines.push(`Date dernier paiement : ${toCleanAscii(input.lastPaymentDate)}`);
+    }
+  } else {
+    lines.push("Ref dernier loyer paye : Aucun");
+    lines.push("Montant dernier loyer : 0 F CFA");
+  }
+
+  return lines.join("\n");
+}
+
+/**
+ * Génère de manière synchrone l'image PNG/SVG Data URL du QR code d'avis de rappel.
+ */
+export function generateReminderQrDataUrl(
+  input: ReminderQrInput,
+  pixelSize: number = 220
+): string {
+  const text = buildReminderQrPayload(input);
+  return renderQrTextToDataUrl(text, pixelSize);
 }
