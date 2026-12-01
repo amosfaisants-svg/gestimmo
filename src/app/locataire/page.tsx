@@ -12,6 +12,7 @@ import { TenantPaymentModal } from "@/components/ui/TenantPaymentModal";
 import { IncidentDetailModal } from "@/components/ui/IncidentDetailModal";
 import { getMessagesForUser, markMessageAsRead, UserMessage } from "@/lib/messagesService";
 import { MessageDetailModal } from "@/components/ui/MessageDetailModal";
+import { isOnlinePaymentEnabledForTenant } from "@/lib/portalSettings";
 
 
 const formatFCFA = (amount: number | string) => {
@@ -74,6 +75,7 @@ export default function LocataireDashboard() {
   const [nextRentPeriod, setNextRentPeriod] = useState<string>("Novembre 2026");
   const [recentIncidents, setRecentIncidents] = useState<any[]>([]);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const [isOnlinePaymentEnabled, setIsOnlinePaymentEnabled] = useState<boolean>(true);
   const [selectedIncidentForModal, setSelectedIncidentForModal] = useState<any | null>(null);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
 
@@ -84,6 +86,14 @@ export default function LocataireDashboard() {
   const [tenantDelay, setTenantDelay] = useState<any>(null);
 
   useEffect(() => {
+    // Synchronisation immédiate côté client avant l'appel asynchrone (évite toute erreur d'hydratation SSR)
+    const initialUser = getPortalSession("LOCATAIRE");
+    const initialOnlinePayAllowed = isOnlinePaymentEnabledForTenant(initialUser);
+    setIsOnlinePaymentEnabled(initialOnlinePayAllowed);
+    if (!initialOnlinePayAllowed) {
+      setIsPaymentModalOpen(false);
+    }
+
     const initData = async () => {
       await loadAllDataFromDatabase();
 
@@ -101,6 +111,13 @@ export default function LocataireDashboard() {
             console.error(e);
           }
         }
+      }
+
+      // Vérifier si le paiement en ligne est activé par l'administrateur pour ce locataire
+      const onlinePayAllowed = isOnlinePaymentEnabledForTenant(user);
+      setIsOnlinePaymentEnabled(onlinePayAllowed);
+      if (!onlinePayAllowed) {
+        setIsPaymentModalOpen(false);
       }
 
       const nameToMatch = user?.name || "Cora Richards";
@@ -241,12 +258,14 @@ export default function LocataireDashboard() {
   window.addEventListener("gestimmo_incidents_updated", handleUpdate);
   window.addEventListener("gestimmo_paiements_updated", handleUpdate);
   window.addEventListener("gestimmo_messages_updated", handleUpdate);
+  window.addEventListener("gestimmo_portal_settings_updated", handleUpdate);
 
   return () => {
     window.removeEventListener("storage", handleUpdate);
     window.removeEventListener("gestimmo_incidents_updated", handleUpdate);
     window.removeEventListener("gestimmo_paiements_updated", handleUpdate);
     window.removeEventListener("gestimmo_messages_updated", handleUpdate);
+    window.removeEventListener("gestimmo_portal_settings_updated", handleUpdate);
   };
   }, []);
 
@@ -490,13 +509,15 @@ export default function LocataireDashboard() {
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setIsPaymentModalOpen(true)}
-            className="bg-red-600 text-white text-xs font-bold px-5 py-3 rounded-xl hover:bg-red-700 transition-all flex items-center justify-center gap-2 shrink-0 shadow-sm cursor-pointer whitespace-nowrap"
-          >
-            <CreditCard className="w-4 h-4" /> Régulariser l'impayé
-          </button>
+          {isOnlinePaymentEnabled && (
+            <button
+              type="button"
+              onClick={() => setIsPaymentModalOpen(true)}
+              className="bg-red-600 text-white text-xs font-bold px-5 py-3 rounded-xl hover:bg-red-700 transition-all flex items-center justify-center gap-2 shrink-0 shadow-sm cursor-pointer whitespace-nowrap"
+            >
+              <CreditCard className="w-4 h-4" /> Régulariser l'impayé
+            </button>
+          )}
         </div>
       )}
 
@@ -538,14 +559,23 @@ export default function LocataireDashboard() {
           </div>
 
           <div className="relative z-10 mt-8 flex flex-col sm:flex-row gap-4">
-            <button
-              type="button"
-              onClick={() => setIsPaymentModalOpen(true)}
-              className="bg-white text-gray-900 px-6 py-3 rounded-xl font-bold shadow-md hover:bg-gray-50 active:scale-95 transition-all flex items-center justify-center cursor-pointer group"
-            >
-              <CreditCard className="w-5 h-5 mr-2 group-hover:scale-110 transition-transform text-primary" />
-              {tenantDelay?.isOverdue ? "Régulariser mon impayé en ligne (Wave / Orange / MTN / Moov)" : "Payer en ligne (Wave / Orange / MTN / Moov)"}
-            </button>
+            {isOnlinePaymentEnabled ? (
+              <button
+                type="button"
+                onClick={() => setIsPaymentModalOpen(true)}
+                className="bg-white text-gray-900 px-6 py-3 rounded-xl font-bold shadow-md hover:bg-gray-50 active:scale-95 transition-all flex items-center justify-center cursor-pointer group"
+              >
+                <CreditCard className="w-5 h-5 mr-2 group-hover:scale-110 transition-transform text-primary" />
+                {tenantDelay?.isOverdue ? "Régulariser mon impayé en ligne (Wave / Orange / MTN / Moov)" : "Payer en ligne (Wave / Orange / MTN / Moov)"}
+              </button>
+            ) : (
+              <div className="bg-white/15 backdrop-blur-sm border border-white/25 text-white px-4 py-3 rounded-xl text-xs font-medium flex items-center gap-2.5 max-w-xl">
+                <CreditCard className="w-4 h-4 shrink-0 text-white/90" />
+                <span>
+                  Le paiement en ligne est actuellement désactivé par votre agence. Veuillez effectuer votre règlement directement auprès de l&apos;agence gestionnaire.
+                </span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -845,7 +875,7 @@ export default function LocataireDashboard() {
 
       {/* Modal interactif de paiement en ligne Wave / Orange Money */}
       <TenantPaymentModal
-        isOpen={isPaymentModalOpen}
+        isOpen={isOnlinePaymentEnabled && isPaymentModalOpen}
         onClose={() => setIsPaymentModalOpen(false)}
         tenantName={tenantName}
         propertyName={propertyName}

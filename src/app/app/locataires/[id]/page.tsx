@@ -2,11 +2,12 @@
 
 import { useState, useEffect } from "react";
 import { Badge } from "@/components/ui/Badge";
-import { ArrowLeft, Phone, Mail, MapPin, FileText, CreditCard, Clock, CheckCircle2, AlertCircle, FileCheck, IdCard, Plus, Calendar, X, Save, Trash2, Pencil, Download, AlertTriangle, Video, MessageSquare, Eye, Upload, FileWarning } from "lucide-react";
+import { ArrowLeft, Phone, Mail, MapPin, FileText, CreditCard, Clock, CheckCircle2, AlertCircle, FileCheck, IdCard, Plus, Calendar, X, Save, Trash2, Pencil, Download, AlertTriangle, Video, MessageSquare, Eye, Upload, FileWarning, Sliders } from "lucide-react";
 import Link from "next/link";
-import { formatUnitDisplay, syncPaymentsWithLeases, sortPaymentsDesc, getPaymentDisplayCode, getLeaseDisplayCode, getIncidentDisplayCode, checkTenantHasImportedContract, isUnitOccupied } from "@/lib/utils";
+import { cn, formatUnitDisplay, syncPaymentsWithLeases, sortPaymentsDesc, getPaymentDisplayCode, getLeaseDisplayCode, getIncidentDisplayCode, checkTenantHasImportedContract, isUnitOccupied } from "@/lib/utils";
 import { deleteIncident, updateIncident, loadAllDataFromDatabase } from "@/lib/dataService";
 import { isImageFile, getFileSource } from "@/lib/imageCompressor";
+import { isOnlinePaymentEnabledForTenant, setTenantOnlinePaymentEnabled } from "@/lib/portalSettings";
 
 const formatFCFA = (amount: number | string) => {
   if (typeof amount === "string") return amount;
@@ -358,6 +359,30 @@ export default function TenantDetailsPage({ params }: { params: { id: string } }
   const [biens, setBiens] = useState<any[]>([]);
   const [selectedLeaseId, setSelectedLeaseId] = useState<string>("all");
   const [leaseDocuments, setLeaseDocuments] = useState<any[]>([]);
+  const [isTenantOnlinePaymentEnabled, setIsTenantOnlinePaymentEnabled] = useState<boolean>(true);
+
+  useEffect(() => {
+    if (tenant) {
+      setIsTenantOnlinePaymentEnabled(isOnlinePaymentEnabledForTenant(tenant));
+    }
+  }, [tenant]);
+
+  const handleToggleTenantOnlinePayment = () => {
+    if (!tenant) return;
+    const nextVal = !isTenantOnlinePaymentEnabled;
+    setIsTenantOnlinePaymentEnabled(nextVal);
+    setTenantOnlinePaymentEnabled(tenant.id, nextVal);
+    setTenant((prev: any) => (prev ? { ...prev, onlinePaymentEnabled: nextVal } : prev));
+  };
+
+  const handleResetTenantOnlinePaymentToGlobal = () => {
+    if (!tenant) return;
+    setTenantOnlinePaymentEnabled(tenant.id, null);
+    const updatedTenant = { ...tenant };
+    delete updatedTenant.onlinePaymentEnabled;
+    setTenant(updatedTenant);
+    setIsTenantOnlinePaymentEnabled(isOnlinePaymentEnabledForTenant(updatedTenant));
+  };
 
   // Edit modal states
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
@@ -1456,6 +1481,62 @@ const formatPeriodLabel = (periodStr: string) => {
                 <p className="text-sm text-gray-900">{tenant.employer || "Non renseigné"}</p>
               </div>
             </div>
+          </div>
+
+          {/* Options Portail Locataire */}
+          <div className="bg-white p-6 rounded-2xl border border-app-border shadow-sm space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-lg font-semibold text-gray-900 flex items-center gap-2">
+                <Sliders className="w-5 h-5 text-primary" /> Espace Locataire
+              </h2>
+              <Badge variant={isTenantOnlinePaymentEnabled ? "success" : "default"} dot className="text-[11px]">
+                {isTenantOnlinePaymentEnabled ? "Actif" : "Désactivé"}
+              </Badge>
+            </div>
+
+            <div className="p-3.5 border border-app-border rounded-xl bg-gray-50/50 flex items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <CreditCard className="w-4 h-4 text-primary shrink-0" />
+                  <p className="text-xs font-semibold text-gray-900">Paiement en ligne (Mobile Money)</p>
+                </div>
+                <p className="text-[11px] text-gray-500 pl-6">
+                  {isTenantOnlinePaymentEnabled
+                    ? "Autorisé dans son espace locataire"
+                    : "Masqué dans son espace locataire"}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleToggleTenantOnlinePayment}
+                aria-label="Activer ou désactiver le paiement en ligne pour ce locataire"
+                className={cn(
+                  "relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2",
+                  isTenantOnlinePaymentEnabled ? "bg-primary" : "bg-gray-200"
+                )}
+              >
+                <span
+                  className={cn(
+                    "pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out",
+                    isTenantOnlinePaymentEnabled ? "translate-x-5" : "translate-x-0"
+                  )}
+                />
+              </button>
+            </div>
+
+            {tenant.onlinePaymentEnabled !== undefined && (
+              <div className="flex items-center justify-between text-[11px] text-gray-500 pt-1">
+                <span>Réglage personnalisé actif pour ce locataire</span>
+                <button
+                  type="button"
+                  onClick={handleResetTenantOnlinePaymentToGlobal}
+                  className="text-primary font-semibold hover:underline"
+                >
+                  Suivre le réglage global
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Documents */}

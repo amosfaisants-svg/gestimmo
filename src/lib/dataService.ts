@@ -903,6 +903,7 @@ export const loadAllDataFromDatabase = async (forceRefresh = false): Promise<Ful
         login: finalLogin,
         password: finalPass,
         accountStatus: localMatch?.accountStatus || "Actif",
+        onlinePaymentEnabled: localMatch?.onlinePaymentEnabled !== undefined ? localMatch.onlinePaymentEnabled : undefined,
         dateAdded: localMatch?.dateAdded || "01 Janv 2026",
       };
     });

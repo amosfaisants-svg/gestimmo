@@ -48,7 +48,12 @@ import { AccessDeniedCard } from "@/components/ui/AccessDeniedCard";
 import { UserPermissionRights, ModulePermissions, getDefaultPermissions } from "@/lib/companyCredentials";
 import { cn } from "@/lib/utils";
 import { getStoredCompanyInfo, saveStoredCompanyInfo, fetchCompanyFromSupabase, CompanyInfo, defaultCompanyInfo } from "@/lib/companyInfo";
-import { getGlobalPendingRentsVisibility, setGlobalPendingRentsVisibility } from "@/lib/portalSettings";
+import {
+  getGlobalPendingRentsVisibility,
+  setGlobalPendingRentsVisibility,
+  getGlobalTenantOnlinePaymentEnabled,
+  setGlobalTenantOnlinePaymentEnabled,
+} from "@/lib/portalSettings";
 
 export interface UserAccount {
   id: string;
@@ -232,10 +237,9 @@ export default function SettingsPage() {
     [key: string]: any;
   } | null>(null);
 
-  // Portail Visibilité state
-  const [showPendingRentsGlobal, setShowPendingRentsGlobal] = useState<boolean>(() => {
-    return getGlobalPendingRentsVisibility();
-  });
+  // Portail Visibilité state (initialisé à true pour SSR, synchronisé en useEffect pour éviter les erreurs d'hydratation)
+  const [showPendingRentsGlobal, setShowPendingRentsGlobal] = useState<boolean>(true);
+  const [tenantOnlinePaymentGlobal, setTenantOnlinePaymentGlobal] = useState<boolean>(true);
 
   const handleTogglePendingRentsVisibility = () => {
     const nextVal = !showPendingRentsGlobal;
@@ -248,7 +252,21 @@ export default function SettingsPage() {
     );
   };
 
+  const handleToggleTenantOnlinePayment = () => {
+    const nextVal = !tenantOnlinePaymentGlobal;
+    setTenantOnlinePaymentGlobal(nextVal);
+    setGlobalTenantOnlinePaymentEnabled(nextVal);
+    showToast(
+      nextVal
+        ? "Paiement en ligne activé : les locataires peuvent régler leur loyer en ligne depuis leur espace."
+        : "Paiement en ligne désactivé : les boutons de paiement en ligne sont masqués sur l'espace locataire."
+    );
+  };
+
   useEffect(() => {
+    setShowPendingRentsGlobal(getGlobalPendingRentsVisibility());
+    setTenantOnlinePaymentGlobal(getGlobalTenantOnlinePaymentEnabled());
+
     // Load Last Backup Date
     // Load Active Tab
     const savedTab = localStorage.getItem("gestimmo_settings_active_tab");
@@ -1060,6 +1078,59 @@ export default function SettingsPage() {
                   <span className="font-semibold text-primary">💡 Note administrateur :</span>
                   <span>
                     Ce réglage s'applique par défaut à tous les propriétaires. Vous pouvez également personnaliser cette visibilité individuellement pour un propriétaire spécifique depuis sa fiche dans le menu « Propriétaires ».
+                  </span>
+                </div>
+              </div>
+
+              {/* Section Portail Locataire */}
+              <div className="border border-app-border rounded-xl p-5 space-y-4 bg-gray-50/50">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 bg-emerald-100 text-emerald-700 rounded-xl">
+                    <CreditCard className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-gray-900">Espace Locataire (/locataire)</h3>
+                    <p className="text-xs text-gray-500">Activation des fonctionnalités de règlement accessibles aux locataires</p>
+                  </div>
+                </div>
+
+                <div className="bg-white p-4 rounded-xl border border-app-border flex items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-bold text-gray-900">Paiement de loyer en ligne (Wave / Orange / MTN / Moov)</span>
+                      {tenantOnlinePaymentGlobal ? (
+                        <Badge variant="success" dot className="text-xs">Activé</Badge>
+                      ) : (
+                        <Badge variant="default" dot className="text-xs">Désactivé</Badge>
+                      )}
+                    </div>
+                    <p className="text-xs text-gray-500 max-w-xl leading-relaxed">
+                      Autorise les locataires à régler leurs loyers et régulariser leurs impayés directement en ligne depuis leur tableau de bord. Si désactivé, les boutons de paiement en ligne sont masqués et le locataire est invité à régler auprès de l&apos;agence.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleToggleTenantOnlinePayment}
+                    aria-label="Activer ou désactiver le paiement en ligne des locataires"
+                    className={cn(
+                      "relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2",
+                      tenantOnlinePaymentGlobal ? "bg-primary" : "bg-gray-200"
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out",
+                        tenantOnlinePaymentGlobal ? "translate-x-5" : "translate-x-0"
+                      )}
+                    />
+                  </button>
+                </div>
+
+                <div className="text-xs text-gray-600 bg-blue-50/70 p-3.5 rounded-xl border border-blue-100 flex items-start gap-2.5">
+                  <span className="font-semibold text-primary">💡 Note administrateur :</span>
+                  <span>
+                    Ce réglage s&apos;applique par défaut à tous les locataires. Vous pouvez également activer ou désactiver le paiement en ligne individuellement pour un locataire précis depuis sa fiche dans le menu « Locataires ».
                   </span>
                 </div>
               </div>
