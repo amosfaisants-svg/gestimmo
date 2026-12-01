@@ -33,7 +33,10 @@ import {
   AlertTriangle,
   HardDrive,
   CheckSquare,
-  History
+  History,
+  EyeOff,
+  Loader2,
+  Globe
 } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { 
@@ -48,6 +51,7 @@ import { AccessDeniedCard } from "@/components/ui/AccessDeniedCard";
 import { UserPermissionRights, ModulePermissions, getDefaultPermissions } from "@/lib/companyCredentials";
 import { cn } from "@/lib/utils";
 import { getStoredCompanyInfo, saveStoredCompanyInfo, fetchCompanyFromSupabase, CompanyInfo, defaultCompanyInfo } from "@/lib/companyInfo";
+import { getActiveCompanyId } from "@/lib/authSession";
 import {
   getGlobalPendingRentsVisibility,
   setGlobalPendingRentsVisibility,
@@ -241,6 +245,118 @@ export default function SettingsPage() {
   const [showPendingRentsGlobal, setShowPendingRentsGlobal] = useState<boolean>(true);
   const [tenantOnlinePaymentGlobal, setTenantOnlinePaymentGlobal] = useState<boolean>(true);
 
+  // Configuration GeniusPay par agence
+  const [gpEnvironment, setGpEnvironment] = useState<"sandbox" | "production">("sandbox");
+  const [gpBaseUrl, setGpBaseUrl] = useState<string>("https://pay.genius.ci/api/v1");
+  const [gpApiKeyInput, setGpApiKeyInput] = useState<string>("");
+  const [gpApiSecretInput, setGpApiSecretInput] = useState<string>("");
+  const [gpWebhookSecretInput, setGpWebhookSecretInput] = useState<string>("");
+  const [gpStatusInfo, setGpStatusInfo] = useState<{
+    configured: boolean;
+    apiKeyMasked: string;
+    hasApiSecret: boolean;
+    hasWebhookSecret: boolean;
+    webhookUrl: string;
+    source: string;
+  }>({
+    configured: false,
+    apiKeyMasked: "",
+    hasApiSecret: false,
+    hasWebhookSecret: false,
+    webhookUrl: "",
+    source: "none",
+  });
+  const [gpShowSecrets, setGpShowSecrets] = useState<boolean>(false);
+  const [gpSaving, setGpSaving] = useState<boolean>(false);
+  const [gpLoading, setGpLoading] = useState<boolean>(false);
+  const [gpWarning, setGpWarning] = useState<string | null>(null);
+  const [gpCopiedWebhook, setGpCopiedWebhook] = useState<boolean>(false);
+
+  const loadGeniusPayAgencyConfig = async () => {
+    setGpLoading(true);
+    try {
+      const companyId = getActiveCompanyId();
+      const res = await fetch(
+        `/api/payments/geniuspay/config?companyId=${encodeURIComponent(companyId)}`,
+        { cache: "no-store" }
+      );
+      const data = await res.json();
+      if (res.ok && data?.ok && data.config) {
+        setGpEnvironment(data.config.environment === "production" ? "production" : "sandbox");
+        setGpBaseUrl(data.config.baseUrl || "https://pay.genius.ci/api/v1");
+        setGpStatusInfo({
+          configured: Boolean(data.config.configured),
+          apiKeyMasked: data.config.apiKeyMasked || "",
+          hasApiSecret: Boolean(data.config.hasApiSecret),
+          hasWebhookSecret: Boolean(data.config.hasWebhookSecret),
+          webhookUrl: data.webhookUrl || "",
+          source: data.config.source || "none",
+        });
+      }
+    } catch (err) {
+      console.warn("Impossible de charger la configuration GeniusPay:", err);
+    } finally {
+      setGpLoading(false);
+    }
+  };
+
+  const handleSaveGeniusPayConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGpSaving(true);
+    setGpWarning(null);
+    try {
+      const companyId = getActiveCompanyId();
+      const res = await fetch("/api/payments/geniuspay/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          companyId,
+          enabled: tenantOnlinePaymentGlobal,
+          environment: gpEnvironment,
+          baseUrl: gpBaseUrl.trim() || "https://pay.genius.ci/api/v1",
+          apiKey: gpApiKeyInput.trim() || undefined,
+          apiSecret: gpApiSecretInput.trim() || undefined,
+          webhookSecret: gpWebhookSecretInput.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.ok) {
+        showToast(data?.error || "Erreur lors de l'enregistrement GeniusPay.");
+        return;
+      }
+
+      setGpApiKeyInput("");
+      setGpApiSecretInput("");
+      setGpWebhookSecretInput("");
+      setGpStatusInfo({
+        configured: Boolean(data.config?.configured),
+        apiKeyMasked: data.config?.apiKeyMasked || "",
+        hasApiSecret: Boolean(data.config?.hasApiSecret),
+        hasWebhookSecret: Boolean(data.config?.hasWebhookSecret),
+        webhookUrl: data.webhookUrl || gpStatusInfo.webhookUrl,
+        source: data.config?.source || data.savedTo || "supabase",
+      });
+      if (data.warning) {
+        setGpWarning(data.warning);
+      }
+      showToast(
+        `Configuration GeniusPay (${gpEnvironment === "production" ? "Production" : "Sandbox"}) enregistrée avec succès !`
+      );
+    } catch (err) {
+      console.error("Erreur sauvegarde GeniusPay:", err);
+      showToast("Erreur réseau lors de la sauvegarde GeniusPay.");
+    } finally {
+      setGpSaving(false);
+    }
+  };
+
+  const handleCopyWebhookUrl = () => {
+    if (!gpStatusInfo.webhookUrl) return;
+    navigator.clipboard.writeText(gpStatusInfo.webhookUrl);
+    setGpCopiedWebhook(true);
+    setTimeout(() => setGpCopiedWebhook(false), 2000);
+  };
+
   const handleTogglePendingRentsVisibility = () => {
     const nextVal = !showPendingRentsGlobal;
     setShowPendingRentsGlobal(nextVal);
@@ -256,6 +372,15 @@ export default function SettingsPage() {
     const nextVal = !tenantOnlinePaymentGlobal;
     setTenantOnlinePaymentGlobal(nextVal);
     setGlobalTenantOnlinePaymentEnabled(nextVal);
+    // Synchroniser aussi l'état enabled côté serveur si GeniusPay est configuré
+    fetch("/api/payments/geniuspay/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        companyId: getActiveCompanyId(),
+        enabled: nextVal,
+      }),
+    }).catch(() => {});
     showToast(
       nextVal
         ? "Paiement en ligne activé : les locataires peuvent régler leur loyer en ligne depuis leur espace."
@@ -266,6 +391,7 @@ export default function SettingsPage() {
   useEffect(() => {
     setShowPendingRentsGlobal(getGlobalPendingRentsVisibility());
     setTenantOnlinePaymentGlobal(getGlobalTenantOnlinePaymentEnabled());
+    loadGeniusPayAgencyConfig();
 
     // Load Last Backup Date
     // Load Active Tab
@@ -1133,6 +1259,219 @@ export default function SettingsPage() {
                     Ce réglage s&apos;applique par défaut à tous les locataires. Vous pouvez également activer ou désactiver le paiement en ligne individuellement pour un locataire précis depuis sa fiche dans le menu « Locataires ».
                   </span>
                 </div>
+
+                {/* Configuration Passerelle GeniusPay (par agence) */}
+                <form
+                  onSubmit={handleSaveGeniusPayConfig}
+                  className="bg-white p-5 rounded-xl border border-app-border space-y-4"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-app-border pb-3.5">
+                    <div className="flex items-center gap-2.5">
+                      <div className="p-2 rounded-lg bg-primary/10 text-primary">
+                        <Key className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h4 className="text-sm font-bold text-gray-900">
+                            Passerelle GeniusPay (Clés API de votre agence)
+                          </h4>
+                          {gpLoading ? (
+                            <Badge variant="default">Chargement...</Badge>
+                          ) : gpStatusInfo.configured ? (
+                            <Badge
+                              variant={gpEnvironment === "production" ? "success" : "info"}
+                              dot
+                              className="text-xs"
+                            >
+                              {gpEnvironment === "production"
+                                ? "Configuré • Production"
+                                : "Configuré • Sandbox (Test)"}
+                            </Badge>
+                          ) : (
+                            <Badge variant="warning" dot className="text-xs">
+                              Non configuré
+                            </Badge>
+                          )}
+                        </div>
+                        <p className="text-xs text-gray-500 mt-0.5">
+                          Connectez votre compte marchand <strong>geniuspay.ci</strong> pour encaisser directement les loyers de vos locataires (Wave, Orange Money, MTN, Moov).
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="inline-flex rounded-lg border border-app-border p-1 bg-gray-50 self-start">
+                      <button
+                        type="button"
+                        onClick={() => setGpEnvironment("sandbox")}
+                        className={cn(
+                          "px-3 py-1 rounded-md text-xs font-semibold transition-colors",
+                          gpEnvironment === "sandbox"
+                            ? "bg-white text-primary shadow-xs"
+                            : "text-gray-600 hover:text-gray-900"
+                        )}
+                      >
+                        Sandbox (Test)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setGpEnvironment("production")}
+                        className={cn(
+                          "px-3 py-1 rounded-md text-xs font-semibold transition-colors",
+                          gpEnvironment === "production"
+                            ? "bg-emerald-600 text-white shadow-xs"
+                            : "text-gray-600 hover:text-gray-900"
+                        )}
+                      >
+                        Production (Live)
+                      </button>
+                    </div>
+                  </div>
+
+                  {gpWarning && (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <span>{gpWarning}</span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1">
+                        Clé publique (API Key) *
+                      </label>
+                      <input
+                        type="text"
+                        data-no-upper="true"
+                        value={gpApiKeyInput}
+                        onChange={(e) => setGpApiKeyInput(e.target.value)}
+                        placeholder={
+                          gpStatusInfo.apiKeyMasked
+                            ? `Actuelle : ${gpStatusInfo.apiKeyMasked} (laisser vide pour conserver)`
+                            : gpEnvironment === "production"
+                            ? "pk_live_... ou sk_live_..."
+                            : "sk_sandbox_... ou pk_test_..."
+                        }
+                        className="w-full px-3 py-2 border border-app-border rounded-lg text-xs font-mono text-gray-900 bg-white outline-none focus:ring-2 focus:ring-primary/20 normal-case"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1">
+                        Clé secrète (API Secret) *
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={gpShowSecrets ? "text" : "password"}
+                          data-no-upper="true"
+                          value={gpApiSecretInput}
+                          onChange={(e) => setGpApiSecretInput(e.target.value)}
+                          placeholder={
+                            gpStatusInfo.hasApiSecret
+                              ? "•••••••••••• (enregistrée — laisser vide pour conserver)"
+                              : "Collez votre API Secret GeniusPay"
+                          }
+                          className="w-full px-3 py-2 pr-9 border border-app-border rounded-lg text-xs font-mono text-gray-900 bg-white outline-none focus:ring-2 focus:ring-primary/20 normal-case"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setGpShowSecrets((s) => !s)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                          title={gpShowSecrets ? "Masquer" : "Afficher"}
+                        >
+                          {gpShowSecrets ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1">
+                        Secret Webhook (X-Webhook-Signature)
+                      </label>
+                      <input
+                        type={gpShowSecrets ? "text" : "password"}
+                        data-no-upper="true"
+                        value={gpWebhookSecretInput}
+                        onChange={(e) => setGpWebhookSecretInput(e.target.value)}
+                        placeholder={
+                          gpStatusInfo.hasWebhookSecret
+                            ? "•••••••••••• (enregistré — laisser vide pour conserver)"
+                            : "whsec_... (depuis GeniusPay → Webhooks)"
+                        }
+                        className="w-full px-3 py-2 border border-app-border rounded-lg text-xs font-mono text-gray-900 bg-white outline-none focus:ring-2 focus:ring-primary/20 normal-case"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1">
+                        URL de base API GeniusPay
+                      </label>
+                      <div className="relative">
+                        <Globe className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="url"
+                          data-no-upper="true"
+                          value={gpBaseUrl}
+                          onChange={(e) => setGpBaseUrl(e.target.value)}
+                          placeholder="https://pay.genius.ci/api/v1"
+                          className="w-full pl-8 pr-3 py-2 border border-app-border rounded-lg text-xs font-mono text-gray-900 bg-white outline-none focus:ring-2 focus:ring-primary/20 normal-case"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* URL Webhook à coller dans GeniusPay */}
+                  {gpStatusInfo.webhookUrl && (
+                    <div className="p-3.5 rounded-xl bg-gray-50 border border-app-border space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-gray-600">
+                          URL Webhook à copier dans GeniusPay → Intégrations → Webhooks
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleCopyWebhookUrl}
+                          className="text-xs font-semibold text-primary hover:underline flex items-center gap-1"
+                        >
+                          {gpCopiedWebhook ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-600" /> Copié !
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" /> Copier l&apos;URL
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <code className="block text-[11px] font-mono text-gray-800 bg-white border border-gray-200 rounded-lg px-3 py-2 break-all select-all">
+                        {gpStatusInfo.webhookUrl}
+                      </code>
+                    </div>
+                  )}
+
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                    <p className="text-[11px] text-gray-500 flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      Vos clés secrètes restent strictement côté serveur et ne sont jamais exposées aux locataires.
+                    </p>
+                    <button
+                      type="submit"
+                      disabled={gpSaving}
+                      className="bg-primary text-white px-4 py-2 rounded-lg text-xs font-semibold hover:bg-primary/90 transition-colors flex items-center justify-center gap-2 shadow-sm disabled:opacity-50 shrink-0"
+                    >
+                      {gpSaving ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          Enregistrement...
+                        </>
+                      ) : (
+                        <>
+                          <Save className="w-3.5 h-3.5" />
+                          Enregistrer la configuration GeniusPay
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </form>
               </div>
             </div>
           )}

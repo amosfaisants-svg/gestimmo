@@ -76,6 +76,11 @@ export default function LocataireDashboard() {
   const [nextRentPeriod, setNextRentPeriod] = useState<string>("Novembre 2026");
   const [recentIncidents, setRecentIncidents] = useState<any[]>([]);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const [confirmedOnlinePayment, setConfirmedOnlinePayment] = useState<any>(null);
+  const [onlinePaymentBanner, setOnlinePaymentBanner] = useState<{
+    type: "verifying" | "success" | "pending" | "error";
+    message: string;
+  } | null>(null);
   const [isOnlinePaymentEnabled, setIsOnlinePaymentEnabled] = useState<boolean>(true);
   const [companyInfo, setCompanyInfo] = useState<CompanyInfo>(defaultCompanyInfo);
   const [selectedIncidentForModal, setSelectedIncidentForModal] = useState<any | null>(null);
@@ -280,6 +285,153 @@ export default function LocataireDashboard() {
   };
   }, []);
 
+  // Vérification automatique du retour GeniusPay (?payment=success|error&receipt=...)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const paymentStatusParam = params.get("payment");
+    if (!paymentStatusParam) return;
+
+    const receiptParam = params.get("receipt") || "";
+    const refParam = params.get("ref") || params.get("reference") || "";
+    const companyParam = params.get("companyId") || "";
+
+    let pendingCtx: any = null;
+    try {
+      const rawPending = sessionStorage.getItem("gestimmo_pending_geniuspay");
+      if (rawPending) pendingCtx = JSON.parse(rawPending);
+    } catch {}
+
+    const targetRef = refParam || pendingCtx?.reference || "";
+    const targetReceipt = receiptParam || pendingCtx?.receiptNumber || "";
+    const targetCompany = companyParam || pendingCtx?.companyId || "";
+
+    // Nettoyer l'URL pour éviter de re-déclencher au rechargement
+    const cleanUrl = window.location.pathname;
+    window.history.replaceState({}, "", cleanUrl);
+
+    if (paymentStatusParam === "error" || paymentStatusParam === "cancelled") {
+      setOnlinePaymentBanner({
+        type: "error",
+        message: "Le paiement en ligne GeniusPay n'a pas abouti ou a été annulé. Vous pouvez réessayer à tout moment.",
+      });
+      try {
+        sessionStorage.removeItem("gestimmo_pending_geniuspay");
+      } catch {}
+      return;
+    }
+
+    if (paymentStatusParam === "success" && (targetRef || targetReceipt)) {
+      setOnlinePaymentBanner({
+        type: "verifying",
+        message: "Vérification de votre règlement auprès de GeniusPay en cours...",
+      });
+
+      let cancelled = false;
+      const pollStatus = async (attempt: number) => {
+        if (cancelled) return;
+        try {
+          const qs = new URLSearchParams();
+          if (targetRef) qs.set("ref", targetRef);
+          if (targetReceipt) qs.set("receipt", targetReceipt);
+          if (targetCompany) qs.set("companyId", targetCompany);
+
+          const res = await fetch(`/api/payments/geniuspay/status?${qs.toString()}`, {
+            cache: "no-store",
+          });
+          const data = await res.json();
+
+          if (res.ok && data?.ok && data.status === "PAYÉ") {
+            const now = new Date();
+            const dateStr = now.toLocaleDateString("fr-FR", {
+              day: "2-digit",
+              month: "short",
+              year: "numeric",
+            });
+            const finalReceipt = data.receiptNumber || targetReceipt || `REC-${now.getFullYear()}-GP`;
+            const confirmedObj = {
+              id: data.paymentId || pendingCtx?.paymentId || `P-GP-${Date.now()}`,
+              code: finalReceipt,
+              receiptNumber: finalReceipt,
+              transferNumber: data.reference || targetRef || finalReceipt,
+              tenant: (pendingCtx?.tenantName || currentUser?.name || "LOCATAIRE").toUpperCase(),
+              tenantId: pendingCtx?.tenantId || currentUser?.id || null,
+              unit: pendingCtx?.unit || activeLease?.unit || currentUser?.unit || "",
+              unitId: pendingCtx?.unitId || activeLease?.unitId || null,
+              property: pendingCtx?.propertyName || activeLease?.property || currentUser?.property || "",
+              propertyId: pendingCtx?.propertyId || activeLease?.propertyId || null,
+              leaseId: pendingCtx?.leaseId || activeLease?.id || null,
+              amount: Number(data.amount || pendingCtx?.amount || 0),
+              period: pendingCtx?.period || nextRentPeriod,
+              date: dateStr,
+              method: pendingCtx?.method || "GeniusPay Mobile Money",
+              status: "VALIDÉ",
+              receiptPdfUrl: null,
+            };
+
+            try {
+              const stored = JSON.parse(localStorage.getItem("gestimmo_paiements") || "[]");
+              const list = Array.isArray(stored) ? stored : [];
+              const exists = list.some(
+                (p: any) =>
+                  (p.receiptNumber && p.receiptNumber === finalReceipt) ||
+                  (p.transferNumber && p.transferNumber === confirmedObj.transferNumber)
+              );
+              if (!exists) {
+                localStorage.setItem("gestimmo_paiements", JSON.stringify([confirmedObj, ...list]));
+              }
+              sessionStorage.removeItem("gestimmo_pending_geniuspay");
+              window.dispatchEvent(new Event("storage"));
+              window.dispatchEvent(new Event("gestimmo_paiements_updated"));
+            } catch {}
+
+            setOnlinePaymentBanner({
+              type: "success",
+              message: `Paiement confirmé par GeniusPay (${finalReceipt}). Votre quittance officielle est prête.`,
+            });
+            setConfirmedOnlinePayment(confirmedObj);
+            setIsPaymentModalOpen(true);
+            return;
+          }
+
+          if (res.ok && data?.ok && data.status === "ÉCHOUÉ") {
+            setOnlinePaymentBanner({
+              type: "error",
+              message: "La transaction GeniusPay a échoué ou a été refusée par l'opérateur.",
+            });
+            try {
+              sessionStorage.removeItem("gestimmo_pending_geniuspay");
+            } catch {}
+            return;
+          }
+
+          if (attempt < 3) {
+            setTimeout(() => pollStatus(attempt + 1), 2200);
+          } else {
+            setOnlinePaymentBanner({
+              type: "pending",
+              message: `Votre paiement (${targetReceipt || targetRef}) est en cours de confirmation par GeniusPay. Votre quittance apparaîtra automatiquement dès validation du webhook.`,
+            });
+          }
+        } catch {
+          if (attempt < 2) {
+            setTimeout(() => pollStatus(attempt + 1), 2000);
+          } else {
+            setOnlinePaymentBanner({
+              type: "pending",
+              message: "Impossible de vérifier immédiatement le statut. Actualisez dans quelques instants.",
+            });
+          }
+        }
+      };
+
+      pollStatus(0);
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, []);
+
   const tenantName = currentUser?.name || "Cora Richards";
   const propertyName = activeLease?.property || currentUser?.property || "Résidence Les Flamboyants";
   const unitId = formatUnitDisplay(activeLease?.unit || currentUser?.unit || "A-101");
@@ -451,6 +603,38 @@ export default function LocataireDashboard() {
           )}
         </div>
       </div>
+
+      {/* Bannière de retour paiement en ligne GeniusPay */}
+      {onlinePaymentBanner && (
+        <div
+          className={`rounded-2xl p-4 border flex items-center justify-between gap-3 text-xs font-medium shadow-xs ${
+            onlinePaymentBanner.type === "success"
+              ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+              : onlinePaymentBanner.type === "error"
+              ? "bg-red-50 border-red-200 text-red-900"
+              : "bg-blue-50 border-blue-200 text-blue-900"
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {onlinePaymentBanner.type === "success" ? (
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+            ) : onlinePaymentBanner.type === "error" ? (
+              <AlertTriangle className="w-5 h-5 text-red-600 shrink-0" />
+            ) : (
+              <Clock className="w-5 h-5 text-blue-600 animate-spin shrink-0" />
+            )}
+            <span>{onlinePaymentBanner.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setOnlinePaymentBanner(null)}
+            className="p-1 rounded-lg hover:bg-black/5 shrink-0"
+            title="Fermer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Bannière de notification proactive si un incident a été mis à jour avec photos */}
       {latestUpdatedIncident && (
@@ -889,18 +1073,22 @@ export default function LocataireDashboard() {
         }}
       />
 
-      {/* Modal interactif de paiement en ligne Wave / Orange Money */}
+      {/* Modal interactif de paiement en ligne Wave / Orange Money (GeniusPay) */}
       <TenantPaymentModal
-        isOpen={isOnlinePaymentEnabled && isPaymentModalOpen}
-        onClose={() => setIsPaymentModalOpen(false)}
+        isOpen={Boolean(confirmedOnlinePayment) || (isOnlinePaymentEnabled && isPaymentModalOpen)}
+        onClose={() => {
+          setIsPaymentModalOpen(false);
+          setConfirmedOnlinePayment(null);
+        }}
         tenantName={tenantName}
         propertyName={propertyName}
         unitId={unitId}
-        rentAmount={rentAmount}
-        period={nextRentPeriod}
+        rentAmount={confirmedOnlinePayment?.amount || rentAmount}
+        period={confirmedOnlinePayment?.period || nextRentPeriod}
         dueDate={nextRentDate}
         activeLease={activeLease}
         currentUser={currentUser}
+        initialCompletedPayment={confirmedOnlinePayment}
         onPaymentSuccess={() => {
           if (typeof window !== "undefined") {
             window.dispatchEvent(new Event("gestimmo_paiements_updated"));

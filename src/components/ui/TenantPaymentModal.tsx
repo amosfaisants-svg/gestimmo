@@ -1,14 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Badge } from "@/components/ui/Badge";
 import { 
   X, Smartphone, CheckCircle2, Loader2, ShieldCheck, 
   Download, ArrowRight, Lock, QrCode, FileText, Check, 
-  Sparkles, Clock, AlertCircle, PhoneCall
+  Sparkles, Clock, AlertCircle, PhoneCall, ExternalLink
 } from "lucide-react";
 import { formatFCFA, formatUnitDisplay, getPaymentDisplayCode } from "@/lib/utils";
-import { createPayment } from "@/lib/dataService";
+import { getActiveCompanyId } from "@/lib/authSession";
 import { generateReceiptQrDataUrl, resolveApartmentCharacteristics } from "@/lib/qrCodeGenerator";
 
 interface TenantPaymentModalProps {
@@ -22,6 +22,7 @@ interface TenantPaymentModalProps {
   dueDate?: string; // e.g. "10 Décembre 2026"
   activeLease?: any;
   currentUser?: any;
+  initialCompletedPayment?: any;
   onPaymentSuccess?: (payment: any) => void;
 }
 
@@ -134,112 +135,128 @@ export function TenantPaymentModal({
   dueDate = "10 Décembre 2026",
   activeLease,
   currentUser,
+  initialCompletedPayment,
   onPaymentSuccess
 }: TenantPaymentModalProps) {
   const [method, setMethod] = useState<PaymentMethodType>("wave");
   const [phone, setPhone] = useState(currentUser?.phone || "07 ");
-  const [orangeOtp, setOrangeOtp] = useState("");
   const [step, setStep] = useState<PaymentStep>("form");
-  const [processingStatus, setProcessingStatus] = useState("Connexion au réseau...");
+  const [processingStatus, setProcessingStatus] = useState("Initialisation de la transaction sécurisée GeniusPay...");
+  const [checkoutUrl, setCheckoutUrl] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [completedPayment, setCompletedPayment] = useState<any>(null);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [hasCopiedRef, setHasCopiedRef] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setErrorMsg(null);
+    setCheckoutUrl(null);
+    if (currentUser?.phone) {
+      setPhone(currentUser.phone);
+    }
+    if (initialCompletedPayment) {
+      setCompletedPayment(initialCompletedPayment);
+      setStep("success");
+    } else {
+      setCompletedPayment(null);
+      setStep("form");
+    }
+  }, [isOpen, initialCompletedPayment, currentUser?.phone]);
 
   if (!isOpen) return null;
 
   const currentOp = OPERATORS_CONFIG[method];
 
   const handleStartPayment = async () => {
+    setErrorMsg(null);
     const cleanPhone = phone.trim();
-    if (!cleanPhone || cleanPhone.length < 8) {
-      alert("Veuillez saisir un numéro de téléphone mobile money valide (ex: 07 01 02 03 04).");
+    if (!cleanPhone || cleanPhone.replace(/\D/g, "").length < 8) {
+      setErrorMsg("Veuillez saisir un numéro de téléphone Mobile Money valide (ex: 07 01 02 03 04).");
       return;
     }
 
     setStep("processing");
-    setProcessingStatus(`Connexion à la passerelle ${currentOp.name}...`);
+    setProcessingStatus(`Initialisation du paiement ${currentOp.name} via GeniusPay...`);
 
-    // Step 1: Network handshake
-    setTimeout(() => {
-      setProcessingStatus(`Notification de débit transmise à ${currentOp.name} (+225 ${cleanPhone})...`);
-    }, 1200);
+    try {
+      const companyId =
+        currentUser?.companyId || currentUser?.company_id || getActiveCompanyId();
+      const leaseId = activeLease?.id || null;
+      const tenantId = currentUser?.id || activeLease?.tenantId || null;
+      const unitIdRaw = activeLease?.unitId || currentUser?.unitId || null;
 
-    // Step 2: Awaiting validation on customer phone
-    setTimeout(() => {
-      setProcessingStatus("Validation de l'autorisation de paiement en cours...");
-    }, 2400);
-
-    // Step 3: Complete payment
-    setTimeout(async () => {
-      const now = new Date();
-      const dateStr = now.toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric" });
-      const payId = `P-${Math.floor(2000 + Math.random() * 8000)}`;
-      const receiptNumber = `REC-${now.getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
-      const transferNumber = `${currentOp.refPrefix}-${Math.floor(100000 + Math.random() * 900000)}`;
-
-      const newPayment = {
-        id: payId,
-        code: receiptNumber,
-        receiptNumber,
-        transferNumber,
-        tenant: tenantName.toUpperCase(),
-        tenantId: currentUser?.id || activeLease?.tenantId || null,
-        unit: activeLease?.unit || currentUser?.unit || unitId,
-        unitId: activeLease?.unitId || currentUser?.unitId || null,
-        property: propertyName,
-        propertyId: activeLease?.propertyId || null,
-        leaseId: activeLease?.id || null,
-        amount: rentAmount,
-        period,
-        date: dateStr,
-        method: currentOp.label,
-        status: "VALIDÉ",
-        receiptPdfUrl: null,
-      };
-
-      // 1. Local Storage persistence
-      try {
-        const storedPaiements = localStorage.getItem("gestimmo_paiements");
-        const paymentsList: any[] = storedPaiements ? JSON.parse(storedPaiements) : [];
-        const updatedList = [newPayment, ...paymentsList];
-        localStorage.setItem("gestimmo_paiements", JSON.stringify(updatedList));
-
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(new Event("storage"));
-          window.dispatchEvent(new Event("gestimmo_paiements_updated"));
-        }
-      } catch (err) {
-        console.error("LocalStorage error:", err);
-      }
-
-      // 2. Supabase Cloud persistence
-      try {
-        const leaseIdUuid = activeLease?.id && !activeLease.id.startsWith("L-") ? activeLease.id : null;
-        const tenantIdUuid = currentUser?.id && currentUser.id.length > 25 ? currentUser.id : activeLease?.tenantId || null;
-        const unitIdUuid = activeLease?.unitId && activeLease.unitId.length > 25 ? activeLease.unitId : null;
-
-        await createPayment({
+      const response = await fetch("/api/payments/geniuspay/initiate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          companyId,
+          leaseId,
+          tenantId,
+          unitId: unitIdRaw,
+          tenantName,
+          tenantEmail: currentUser?.email || "",
+          phone: cleanPhone,
+          propertyName,
+          unitDisplay: formatUnitDisplay(activeLease?.unit || currentUser?.unit || unitId),
           amount: rentAmount,
-          lease_id: leaseIdUuid,
-          tenant_id: tenantIdUuid,
-          unit_id: unitIdUuid,
-          payment_date: now.toISOString().split("T")[0],
-          payment_method: currentOp.dbMethod,
-          period_month: period,
-          receipt_number: receiptNumber,
-          status: "PAYÉ"
-        });
-      } catch (err) {
-        console.error("Supabase createPayment error:", err);
+          period,
+          method,
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok || !data?.ok || !data?.checkoutUrl) {
+        setStep("form");
+        setErrorMsg(
+          data?.error ||
+            "Impossible de démarrer le paiement GeniusPay. Veuillez réessayer ou contacter votre agence."
+        );
+        return;
       }
 
-      setCompletedPayment(newPayment);
-      setStep("success");
+      // Mémoriser le contexte local pour le retour automatique après paiement GeniusPay
+      try {
+        sessionStorage.setItem(
+          "gestimmo_pending_geniuspay",
+          JSON.stringify({
+            reference: data.reference,
+            receiptNumber: data.receiptNumber,
+            paymentId: data.paymentId,
+            companyId,
+            tenantName,
+            tenantId,
+            propertyName,
+            propertyId: activeLease?.propertyId || null,
+            unit: activeLease?.unit || currentUser?.unit || unitId,
+            unitId: unitIdRaw,
+            leaseId,
+            amount: rentAmount,
+            period,
+            method: currentOp.label,
+            dbMethod: currentOp.dbMethod,
+            createdAt: new Date().toISOString(),
+          })
+        );
+      } catch {}
 
-      if (onPaymentSuccess) {
-        onPaymentSuccess(newPayment);
-      }
-    }, 3600);
+      setCheckoutUrl(data.checkoutUrl);
+      setProcessingStatus(
+        `Redirection vers la page sécurisée GeniusPay (${currentOp.name})...`
+      );
+
+      // Redirection vers la page de paiement officielle GeniusPay
+      setTimeout(() => {
+        window.location.href = data.checkoutUrl;
+      }, 650);
+    } catch (err: any) {
+      console.error("Erreur initiation paiement GeniusPay:", err);
+      setStep("form");
+      setErrorMsg(
+        "Erreur de connexion au serveur de paiement. Vérifiez votre connexion internet et réessayez."
+      );
+    }
   };
 
   const handleDownloadPdf = async () => {
@@ -519,6 +536,14 @@ export function TenantPaymentModal({
               </div>
             </div>
 
+            {/* Error Alert */}
+            {errorMsg && (
+              <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                <span className="leading-relaxed">{errorMsg}</span>
+              </div>
+            )}
+
             {/* Total Recap and Action */}
             <div className="pt-2">
               <button
@@ -527,11 +552,11 @@ export function TenantPaymentModal({
                 className={`w-full py-3.5 px-6 rounded-2xl text-white font-bold text-sm shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer ${currentOp.btnClass}`}
               >
                 <Lock className="w-4 h-4" />
-                Payer {formatFCFA(rentAmount)} avec {currentOp.name}
+                Payer {formatFCFA(rentAmount)} via GeniusPay ({currentOp.short})
               </button>
               <div className="flex items-center justify-center gap-2 text-[11px] text-gray-400 mt-2.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Paiement certifié & sécurisé par GESTIMMO</span>
+                <span>Paiement sécurisé par GeniusPay CI • Redirection chiffrée</span>
               </div>
             </div>
 
@@ -577,8 +602,22 @@ export function TenantPaymentModal({
 
             <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-800 flex items-center justify-center gap-2">
               <Clock className="w-4 h-4 animate-spin text-blue-600" />
-              <span>Veuillez confirmer sur votre smartphone...</span>
+              <span>
+                {checkoutUrl
+                  ? "Redirection vers la page de paiement sécurisée GeniusPay..."
+                  : "Connexion sécurisée à GeniusPay en cours..."}
+              </span>
             </div>
+
+            {checkoutUrl && (
+              <a
+                href={checkoutUrl}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-primary text-white text-xs font-bold hover:bg-primary/90 transition-colors shadow-sm"
+              >
+                <ExternalLink className="w-4 h-4" />
+                Ouvrir la page de paiement GeniusPay maintenant
+              </a>
+            )}
           </div>
         )}
 
