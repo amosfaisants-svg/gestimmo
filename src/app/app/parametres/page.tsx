@@ -300,8 +300,20 @@ export default function SettingsPage() {
     }
   };
 
-  const handleSaveGeniusPayConfig = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveGeniusPayConfig = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const cleanedApiKey = gpApiKeyInput.trim();
+    if (
+      cleanedApiKey &&
+      (cleanedApiKey.toLowerCase().startsWith("locataire.") ||
+        cleanedApiKey.toLowerCase().startsWith("proprietaire."))
+    ) {
+      setGpWarning(
+        "Attention : votre navigateur a pré-rempli un identifiant locataire/propriétaire dans le champ Clé API. Veuillez coller votre vraie clé GeniusPay (ex: sk_sandbox_... ou pk_live_...)."
+      );
+      return;
+    }
+
     setGpSaving(true);
     setGpWarning(null);
     try {
@@ -314,7 +326,7 @@ export default function SettingsPage() {
           enabled: tenantOnlinePaymentGlobal,
           environment: gpEnvironment,
           baseUrl: gpBaseUrl.trim() || "https://pay.genius.ci/api/v1",
-          apiKey: gpApiKeyInput.trim() || undefined,
+          apiKey: cleanedApiKey || undefined,
           apiSecret: gpApiSecretInput.trim() || undefined,
           webhookSecret: gpWebhookSecretInput.trim() || undefined,
         }),
@@ -1261,10 +1273,7 @@ export default function SettingsPage() {
                 </div>
 
                 {/* Configuration Passerelle GeniusPay (par agence) */}
-                <form
-                  onSubmit={handleSaveGeniusPayConfig}
-                  className="bg-white p-5 rounded-xl border border-app-border space-y-4"
-                >
+                <div className="bg-white p-5 rounded-xl border border-app-border space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-app-border pb-3.5">
                     <div className="flex items-center gap-2.5">
                       <div className="p-2 rounded-lg bg-primary/10 text-primary">
@@ -1341,7 +1350,15 @@ export default function SettingsPage() {
                       </label>
                       <input
                         type="text"
+                        name="gp_merchant_api_key_nofill"
+                        autoComplete="off"
+                        data-lpignore="true"
+                        data-1p-ignore="true"
+                        data-bwignore="true"
                         data-no-upper="true"
+                        readOnly
+                        onFocus={(e) => e.currentTarget.removeAttribute("readonly")}
+                        onPointerDown={(e) => e.currentTarget.removeAttribute("readonly")}
                         value={gpApiKeyInput}
                         onChange={(e) => setGpApiKeyInput(e.target.value)}
                         placeholder={
@@ -1353,6 +1370,11 @@ export default function SettingsPage() {
                         }
                         className="w-full px-3 py-2 border border-app-border rounded-lg text-xs font-mono text-gray-900 bg-white outline-none focus:ring-2 focus:ring-primary/20 normal-case"
                       />
+                      {gpStatusInfo.apiKeyMasked && (
+                        <p className="text-[11px] text-emerald-700 mt-1 font-mono">
+                          Enregistrée : {gpStatusInfo.apiKeyMasked}
+                        </p>
+                      )}
                     </div>
 
                     <div>
@@ -1362,7 +1384,15 @@ export default function SettingsPage() {
                       <div className="relative">
                         <input
                           type={gpShowSecrets ? "text" : "password"}
+                          name="gp_merchant_api_secret_nofill"
+                          autoComplete="new-password"
+                          data-lpignore="true"
+                          data-1p-ignore="true"
+                          data-bwignore="true"
                           data-no-upper="true"
+                          readOnly
+                          onFocus={(e) => e.currentTarget.removeAttribute("readonly")}
+                          onPointerDown={(e) => e.currentTarget.removeAttribute("readonly")}
                           value={gpApiSecretInput}
                           onChange={(e) => setGpApiSecretInput(e.target.value)}
                           placeholder={
@@ -1381,6 +1411,11 @@ export default function SettingsPage() {
                           {gpShowSecrets ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                         </button>
                       </div>
+                      {gpStatusInfo.hasApiSecret && (
+                        <p className="text-[11px] text-emerald-700 mt-1">
+                          ✓ Clé secrète enregistrée côté serveur
+                        </p>
+                      )}
                     </div>
 
                     <div>
@@ -1389,7 +1424,15 @@ export default function SettingsPage() {
                       </label>
                       <input
                         type={gpShowSecrets ? "text" : "password"}
+                        name="gp_merchant_webhook_secret_nofill"
+                        autoComplete="new-password"
+                        data-lpignore="true"
+                        data-1p-ignore="true"
+                        data-bwignore="true"
                         data-no-upper="true"
+                        readOnly
+                        onFocus={(e) => e.currentTarget.removeAttribute("readonly")}
+                        onPointerDown={(e) => e.currentTarget.removeAttribute("readonly")}
                         value={gpWebhookSecretInput}
                         onChange={(e) => setGpWebhookSecretInput(e.target.value)}
                         placeholder={
@@ -1399,6 +1442,11 @@ export default function SettingsPage() {
                         }
                         className="w-full px-3 py-2 border border-app-border rounded-lg text-xs font-mono text-gray-900 bg-white outline-none focus:ring-2 focus:ring-primary/20 normal-case"
                       />
+                      {gpStatusInfo.hasWebhookSecret && (
+                        <p className="text-[11px] text-emerald-700 mt-1">
+                          ✓ Secret Webhook enregistré côté serveur
+                        </p>
+                      )}
                     </div>
 
                     <div>
@@ -1409,6 +1457,8 @@ export default function SettingsPage() {
                         <Globe className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
                         <input
                           type="url"
+                          name="gp_base_url_nofill"
+                          autoComplete="off"
                           data-no-upper="true"
                           value={gpBaseUrl}
                           onChange={(e) => setGpBaseUrl(e.target.value)}
@@ -1454,7 +1504,8 @@ export default function SettingsPage() {
                       Vos clés secrètes restent strictement côté serveur et ne sont jamais exposées aux locataires.
                     </p>
                     <button
-                      type="submit"
+                      type="button"
+                      onClick={() => handleSaveGeniusPayConfig()}
                       disabled={gpSaving}
                       className="bg-primary text-white px-4 py-2 rounded-lg text-xs font-semibold hover:bg-primary/90 transition-colors flex items-center justify-center gap-2 shadow-sm disabled:opacity-50 shrink-0"
                     >
@@ -1471,7 +1522,7 @@ export default function SettingsPage() {
                       )}
                     </button>
                   </div>
-                </form>
+                </div>
               </div>
             </div>
           )}
