@@ -32,9 +32,23 @@ export interface MaskedGeniusPayConfig {
   source: "supabase" | "local_file" | "env" | "none";
 }
 
-export const DEFAULT_GENIUSPAY_BASE_URL = "https://pay.genius.ci/api/v1";
+export const DEFAULT_GENIUSPAY_BASE_URL = "https://geniuspay.ci/api/v1";
 const LOCAL_CONFIG_DIR = path.join(process.cwd(), ".data");
 const LOCAL_CONFIG_FILE = path.join(LOCAL_CONFIG_DIR, "geniuspay-configs.json");
+
+/**
+ * Normalise la Base URL GeniusPay et migre automatiquement l'ancienne URL
+ * https://pay.genius.ci vers la nouvelle URL officielle https://geniuspay.ci.
+ */
+export function normalizeGeniusPayBaseUrl(rawUrl?: string | null): string {
+  const cleaned = (rawUrl || "").trim().replace(/\/+$/, "");
+  if (!cleaned) return DEFAULT_GENIUSPAY_BASE_URL;
+  const migrated = cleaned.replace(/^https?:\/\/pay\.genius\.ci(?=\/|$)/i, "https://geniuspay.ci");
+  if (/^https?:\/\/geniuspay\.ci$/i.test(migrated)) {
+    return `${migrated}/api/v1`;
+  }
+  return migrated;
+}
 
 export function maskSecretValue(secret?: string | null): string {
   const s = (secret || "").trim();
@@ -49,7 +63,7 @@ export function toMaskedConfig(cfg: AgencyGeniusPayConfig): MaskedGeniusPayConfi
     enabled: cfg.enabled,
     configured: Boolean(cfg.apiKey && cfg.apiSecret),
     environment: cfg.environment,
-    baseUrl: cfg.baseUrl || DEFAULT_GENIUSPAY_BASE_URL,
+    baseUrl: normalizeGeniusPayBaseUrl(cfg.baseUrl),
     apiKeyMasked: maskSecretValue(cfg.apiKey),
     hasApiKey: Boolean(cfg.apiKey),
     hasApiSecret: Boolean(cfg.apiSecret),
@@ -90,7 +104,7 @@ function getEnvFallbackConfig(companyId: string): AgencyGeniusPayConfig {
   const envApiSecret = (process.env.GENIUSPAY_API_SECRET || "").trim();
   const envWebhookSecret = (process.env.GENIUSPAY_WEBHOOK_SECRET || "").trim();
   const envMode = (process.env.GENIUSPAY_ENV || "sandbox").toLowerCase() === "production" ? "production" : "sandbox";
-  const envBaseUrl = (process.env.GENIUSPAY_BASE_URL || DEFAULT_GENIUSPAY_BASE_URL).trim().replace(/\/+$/, "");
+  const envBaseUrl = normalizeGeniusPayBaseUrl(process.env.GENIUSPAY_BASE_URL);
 
   return {
     companyId,
@@ -127,7 +141,7 @@ export async function getAgencyGeniusPayConfig(companyId: string): Promise<Agenc
           provider: "GENIUSPAY",
           enabled: data.enabled !== false,
           environment: data.environment === "production" ? "production" : "sandbox",
-          baseUrl: (data.base_url || DEFAULT_GENIUSPAY_BASE_URL).trim().replace(/\/+$/, ""),
+          baseUrl: normalizeGeniusPayBaseUrl(data.base_url),
           apiKey: (data.api_key || "").trim(),
           apiSecret: (data.api_secret || "").trim(),
           webhookSecret: (data.webhook_secret || "").trim(),
@@ -147,7 +161,7 @@ export async function getAgencyGeniusPayConfig(companyId: string): Promise<Agenc
     return {
       ...localCfg,
       companyId: cleanCompanyId,
-      baseUrl: (localCfg.baseUrl || DEFAULT_GENIUSPAY_BASE_URL).trim().replace(/\/+$/, ""),
+      baseUrl: normalizeGeniusPayBaseUrl(localCfg.baseUrl),
       source: "local_file",
     };
   }
@@ -184,7 +198,7 @@ export async function saveAgencyGeniusPayConfig(
         : input.environment === "sandbox"
         ? "sandbox"
         : existing.environment,
-    baseUrl: (input.baseUrl?.trim() || existing.baseUrl || DEFAULT_GENIUSPAY_BASE_URL).replace(/\/+$/, ""),
+    baseUrl: normalizeGeniusPayBaseUrl(input.baseUrl?.trim() || existing.baseUrl),
     apiKey: input.apiKey !== undefined && input.apiKey.trim() !== "" ? input.apiKey.trim() : existing.apiKey,
     apiSecret:
       input.apiSecret !== undefined && input.apiSecret.trim() !== "" ? input.apiSecret.trim() : existing.apiSecret,
@@ -316,7 +330,7 @@ export async function createGeniusPayCheckout(
   errorMessage?: string;
   httpStatus?: number;
 }> {
-  const endpoint = `${config.baseUrl.replace(/\/+$/, "")}/merchant/payments`;
+  const endpoint = `${normalizeGeniusPayBaseUrl(config.baseUrl)}/merchant/payments`;
 
   const bodyPayload: Record<string, any> = {
     amount: Math.round(params.amount),
@@ -423,7 +437,7 @@ export async function fetchGeniusPayPaymentStatus(
   amount?: number;
   raw?: any;
 }> {
-  const endpoint = `${config.baseUrl.replace(/\/+$/, "")}/merchant/payments/${encodeURIComponent(reference)}`;
+  const endpoint = `${normalizeGeniusPayBaseUrl(config.baseUrl)}/merchant/payments/${encodeURIComponent(reference)}`;
   try {
     const response = await fetch(endpoint, {
       method: "GET",

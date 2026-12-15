@@ -247,7 +247,7 @@ export default function SettingsPage() {
 
   // Configuration GeniusPay par agence
   const [gpEnvironment, setGpEnvironment] = useState<"sandbox" | "production">("sandbox");
-  const [gpBaseUrl, setGpBaseUrl] = useState<string>("https://pay.genius.ci/api/v1");
+  const [gpBaseUrl, setGpBaseUrl] = useState<string>("https://geniuspay.ci/api/v1");
   const [gpApiKeyInput, setGpApiKeyInput] = useState<string>("");
   const [gpApiSecretInput, setGpApiSecretInput] = useState<string>("");
   const [gpWebhookSecretInput, setGpWebhookSecretInput] = useState<string>("");
@@ -283,7 +283,7 @@ export default function SettingsPage() {
       const data = await res.json();
       if (res.ok && data?.ok && data.config) {
         setGpEnvironment(data.config.environment === "production" ? "production" : "sandbox");
-        setGpBaseUrl(data.config.baseUrl || "https://pay.genius.ci/api/v1");
+        setGpBaseUrl(data.config.baseUrl || "https://geniuspay.ci/api/v1");
         setGpStatusInfo({
           configured: Boolean(data.config.configured),
           apiKeyMasked: data.config.apiKeyMasked || "",
@@ -325,7 +325,7 @@ export default function SettingsPage() {
           companyId,
           enabled: tenantOnlinePaymentGlobal,
           environment: gpEnvironment,
-          baseUrl: gpBaseUrl.trim() || "https://pay.genius.ci/api/v1",
+          baseUrl: gpBaseUrl.trim() || "https://geniuspay.ci/api/v1",
           apiKey: cleanedApiKey || undefined,
           apiSecret: gpApiSecretInput.trim() || undefined,
           webhookSecret: gpWebhookSecretInput.trim() || undefined,
@@ -1462,7 +1462,7 @@ export default function SettingsPage() {
                           data-no-upper="true"
                           value={gpBaseUrl}
                           onChange={(e) => setGpBaseUrl(e.target.value)}
-                          placeholder="https://pay.genius.ci/api/v1"
+                          placeholder="https://geniuspay.ci/api/v1"
                           className="w-full pl-8 pr-3 py-2 border border-app-border rounded-lg text-xs font-mono text-gray-900 bg-white outline-none focus:ring-2 focus:ring-primary/20 normal-case"
                         />
                       </div>

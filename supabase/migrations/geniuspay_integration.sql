@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS public.agency_payment_configs (
   provider TEXT NOT NULL DEFAULT 'GENIUSPAY',
   enabled BOOLEAN NOT NULL DEFAULT true,
   environment TEXT NOT NULL DEFAULT 'sandbox' CHECK (environment IN ('sandbox', 'production')),
-  base_url TEXT NOT NULL DEFAULT 'https://pay.genius.ci/api/v1',
+  base_url TEXT NOT NULL DEFAULT 'https://geniuspay.ci/api/v1',
   api_key TEXT NOT NULL DEFAULT '',
   api_secret TEXT NOT NULL DEFAULT '',
   webhook_secret TEXT NOT NULL DEFAULT '',
@@ -32,3 +32,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS payments_external_reference_unique_idx
 CREATE UNIQUE INDEX IF NOT EXISTS payments_webhook_event_id_unique_idx
   ON public.payments (webhook_event_id)
   WHERE webhook_event_id IS NOT NULL;
+
+-- 3. Mise à jour automatique des configurations existantes vers la nouvelle Base URL officielle
+ALTER TABLE public.agency_payment_configs
+  ALTER COLUMN base_url SET DEFAULT 'https://geniuspay.ci/api/v1';
+
+UPDATE public.agency_payment_configs
+SET base_url = replace(base_url, 'https://pay.genius.ci', 'https://geniuspay.ci'),
+    updated_at = now()
+WHERE base_url LIKE '%pay.genius.ci%';
