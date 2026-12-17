@@ -502,12 +502,13 @@ export async function registerNewSaaSAgency(input: {
           logo: "",
         }),
         gestimmo_bank_info: JSON.stringify({
+          companyId: newAgencyId,
           bankName: "",
           iban: "",
           bic: "",
           accountOwner: newAgency.name,
           waveMerchant: cleanPhone,
-          orangeMoney: "",
+          orangeMoney: cleanPhone,
           note: "Mentions légales figurant sur les reçus de paiement et avis d'échéance.",
         }),
       };

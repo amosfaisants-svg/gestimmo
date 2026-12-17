@@ -118,12 +118,13 @@ export function switchCompanyWorkspace(newCompanyId: string, companyMetadata?: {
           localStorage.setItem(
             key,
             JSON.stringify({
+              companyId: newCompanyId,
               bankName: "",
               iban: "",
               bic: "",
               accountOwner: companyMetadata?.name || "",
               waveMerchant: companyMetadata?.phone || "",
-              orangeMoney: "",
+              orangeMoney: companyMetadata?.phone || "",
               note: "Mentions légales figurant sur les reçus de paiement et avis d'échéance.",
             })
           );
@@ -149,12 +150,13 @@ export function switchCompanyWorkspace(newCompanyId: string, companyMetadata?: {
           localStorage.setItem(
             key,
             JSON.stringify({
+              companyId: newCompanyId,
               bankName: "",
               iban: "",
               bic: "",
               accountOwner: companyMetadata?.name || "",
               waveMerchant: companyMetadata?.phone || "",
-              orangeMoney: "",
+              orangeMoney: companyMetadata?.phone || "",
               note: "Mentions légales figurant sur les reçus de paiement et avis d'échéance.",
             })
           );

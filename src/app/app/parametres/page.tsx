@@ -129,14 +129,14 @@ export default function SettingsPage() {
   const [isSavedCompany, setIsSavedCompany] = useState(false);
   const [isSavedBank, setIsSavedBank] = useState(false);
 
-  // Facturation & RIB state
+  // Facturation & RIB state (strictement vide par défaut côté banque, et prérempli avec nom/téléphone de l'agence active)
   const [bankInfo, setBankInfo] = useState({
-    bankName: "NSIA Banque Côte d'Ivoire",
-    iban: "CI93 CI01 2011 0123 4567 8901 2345",
-    bic: "NSIA CIBJ",
-    accountOwner: "IMMO GESTION PRO SARL",
-    waveMerchant: "+225 07 00 11 22 33",
-    orangeMoney: "+225 01 00 11 22 33",
+    bankName: "",
+    iban: "",
+    bic: "",
+    accountOwner: "",
+    waveMerchant: "",
+    orangeMoney: "",
     note: "Mentions légales figurant sur les reçus de paiement et avis d'échéance.",
   });
 
@@ -511,27 +511,72 @@ export default function SettingsPage() {
         });
     }
 
-    // Load Bank Info
-    const savedBank = localStorage.getItem("gestimmo_bank_info");
-    if (savedBank) {
-      try {
-        setBankInfo(JSON.parse(savedBank));
-      } catch (e) {}
-    } else if (!isMainAgency) {
-      setBankInfo({
-        bankName: "",
-        iban: "",
-        bic: "",
-        accountOwner: getStoredCompanyInfo().name || "",
-        waveMerchant: getStoredCompanyInfo().phone || "",
-        orangeMoney: "",
-        note: "Mentions légales figurant sur les reçus de paiement et avis d'échéance.",
-      });
-    }
-
-    // Load Company Info & Logo
+    // Load Company Info & Logo first so bank defaults have accurate agency name & phone
     const initialCompany = getStoredCompanyInfo();
     setCompanyInfo(initialCompany);
+
+    const adminSession = getPortalSession("ADMIN");
+    const defaultAgencyName =
+      (initialCompany.name && (isMainAgency || initialCompany.name !== defaultCompanyInfo.name)
+        ? initialCompany.name
+        : "") ||
+      adminSession?.companyName ||
+      "";
+    const defaultAgencyPhone =
+      (initialCompany.phone && (isMainAgency || initialCompany.phone !== defaultCompanyInfo.phone)
+        ? initialCompany.phone
+        : "") ||
+      adminSession?.phone ||
+      "";
+
+    const buildDefaultBankInfo = (agencyName: string, agencyPhone: string) => ({
+      bankName: "",
+      iban: "",
+      bic: "",
+      accountOwner: agencyName,
+      waveMerchant: agencyPhone,
+      orangeMoney: agencyPhone,
+      note: "Mentions légales figurant sur les reçus de paiement et avis d'échéance.",
+    });
+
+    // Load Bank Info (STRICTEMENT isolé par agence via companyId)
+    let hasAgencySavedBank = false;
+    try {
+      const scopedBankKey = `gestimmo_bank_info_${activeCompanyId}`;
+      const scopedRaw = localStorage.getItem(scopedBankKey);
+      const legacyRaw = localStorage.getItem("gestimmo_bank_info");
+      let parsedBank: any = null;
+
+      if (scopedRaw) {
+        parsedBank = JSON.parse(scopedRaw);
+      } else if (legacyRaw) {
+        const candidate = JSON.parse(legacyRaw);
+        // Accepter le stockage global uniquement s'il appartient explicitement à cette agence
+        // ou s'il s'agit de l'agence principale historique sans companyId
+        if (candidate?.companyId === activeCompanyId || (!candidate?.companyId && isMainAgency)) {
+          parsedBank = candidate;
+        }
+      }
+
+      if (parsedBank && typeof parsedBank === "object") {
+        hasAgencySavedBank = true;
+        setBankInfo({
+          bankName: parsedBank.bankName ?? "",
+          iban: parsedBank.iban ?? "",
+          bic: parsedBank.bic ?? "",
+          accountOwner: parsedBank.accountOwner || defaultAgencyName,
+          waveMerchant: parsedBank.waveMerchant || defaultAgencyPhone,
+          orangeMoney: parsedBank.orangeMoney || defaultAgencyPhone,
+          note:
+            parsedBank.note ||
+            "Mentions légales figurant sur les reçus de paiement et avis d'échéance.",
+        });
+      } else {
+        setBankInfo(buildDefaultBankInfo(defaultAgencyName, defaultAgencyPhone));
+      }
+    } catch {
+      setBankInfo(buildDefaultBankInfo(defaultAgencyName, defaultAgencyPhone));
+    }
 
     if (isSupabaseConfigured()) {
       fetchCompanyFromSupabase().then((remote) => {
@@ -541,6 +586,14 @@ export default function SettingsPage() {
             ...remote,
             rccm: prev.rccm || remote.rccm || defaultCompanyInfo.rccm,
           }));
+          if (!hasAgencySavedBank) {
+            setBankInfo((prev) => ({
+              ...prev,
+              accountOwner: prev.accountOwner || remote.name || "",
+              waveMerchant: prev.waveMerchant || remote.phone || "",
+              orangeMoney: prev.orangeMoney || remote.phone || "",
+            }));
+          }
         }
       });
     }
@@ -917,7 +970,13 @@ export default function SettingsPage() {
   const handleSaveBankInfo = async () => {
     setIsSavingSettings(true);
     try {
-      localStorage.setItem("gestimmo_bank_info", JSON.stringify(bankInfo));
+      const activeCompanyId = getActiveCompanyId();
+      const payload = {
+        ...bankInfo,
+        companyId: activeCompanyId,
+      };
+      localStorage.setItem(`gestimmo_bank_info_${activeCompanyId}`, JSON.stringify(payload));
+      localStorage.setItem("gestimmo_bank_info", JSON.stringify(payload));
       if (typeof window !== "undefined") {
         window.dispatchEvent(new Event("storage"));
       }
@@ -1240,6 +1299,7 @@ export default function SettingsPage() {
                     value={bankInfo.iban}
                     onChange={(e) => setBankInfo({ ...bankInfo, iban: e.target.value })}
                     className="w-full px-3 py-2 border border-app-border rounded-lg text-sm font-mono outline-none focus:ring-2 focus:ring-primary/20 text-gray-900 font-semibold" 
+                    placeholder="Ex: CI93 CI01 2011 0123 4567 8901 2345"
                   />
                 </div>
 
@@ -1250,6 +1310,7 @@ export default function SettingsPage() {
                     value={bankInfo.bic}
                     onChange={(e) => setBankInfo({ ...bankInfo, bic: e.target.value })}
                     className="w-full px-3 py-2 border border-app-border rounded-lg text-sm font-mono outline-none focus:ring-2 focus:ring-primary/20 text-gray-900" 
+                    placeholder="Ex: NSIA CIBJ"
                   />
                 </div>
 
@@ -1260,6 +1321,7 @@ export default function SettingsPage() {
                     value={bankInfo.waveMerchant}
                     onChange={(e) => setBankInfo({ ...bankInfo, waveMerchant: e.target.value })}
                     className="w-full px-3 py-2 border border-app-border rounded-lg text-sm outline-none focus:ring-2 focus:ring-primary/20 text-gray-900" 
+                    placeholder="Numéro Wave de l'agence"
                   />
                 </div>
 
@@ -1270,6 +1332,7 @@ export default function SettingsPage() {
                     value={bankInfo.orangeMoney}
                     onChange={(e) => setBankInfo({ ...bankInfo, orangeMoney: e.target.value })}
                     className="w-full px-3 py-2 border border-app-border rounded-lg text-sm outline-none focus:ring-2 focus:ring-primary/20 text-gray-900" 
+                    placeholder="Numéro Orange Money de l'agence"
                   />
                 </div>
               </div>
