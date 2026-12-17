@@ -468,7 +468,12 @@ export default function SettingsPage() {
               name: p.full_name || localMatch?.name || "Utilisateur",
               email: p.email || localMatch?.email || "",
               phone: p.phone || localMatch?.phone || "",
-              login: p.email || localMatch?.login || "",
+              login:
+                (typeof remotePerms.login === "string" && remotePerms.login.trim()) ||
+                localMatch?.login ||
+                (p.phone ? p.phone.replace(/\s+/g, "").trim() : "") ||
+                p.email ||
+                "",
               password:
                 (typeof remotePerms.password === "string" && remotePerms.password.trim()) ||
                 localMatch?.password ||
@@ -831,12 +836,13 @@ export default function SettingsPage() {
     const cleanPhone = userPhone.trim();
 
     if (editingUser) {
+      const cleanPhoneLogin = cleanPhone.replace(/\s+/g, "");
       const updatedUser: UserAccount = {
         ...editingUser,
         companyId: activeCompanyId,
         name: cleanName,
         email: cleanEmail,
-        login: editingUser.login || cleanEmail,
+        login: editingUser.login || cleanPhoneLogin || cleanEmail,
         phone: cleanPhone,
         role: userRole,
         status: userStatus,
@@ -854,6 +860,7 @@ export default function SettingsPage() {
           role: mapUiRoleToDbRole(userRole),
           permissions: {
             ...userPermissions,
+            login: updatedUser.login,
             ...(updatedUser.password && !updatedUser.password.includes("••••")
               ? { password: updatedUser.password }
               : {}),
@@ -866,11 +873,12 @@ export default function SettingsPage() {
       setIsAddUserModalOpen(false);
       setEditingUser(null);
     } else {
-      // Automatic password generation
+      // Automatic password generation (le numéro de téléphone est utilisé en priorité comme login)
       const prefix = userRole === "Administrateur" ? "Admin" : userRole === "Comptable" ? "Compta" : "Gest";
       const randomDigits = Math.floor(1000 + Math.random() * 9000);
       const generatedPassword = `${prefix}${randomDigits}!`;
-      const generatedLogin = cleanEmail;
+      const cleanPhoneLogin = cleanPhone.replace(/\s+/g, "");
+      const generatedLogin = cleanPhoneLogin || cleanEmail;
 
       let createdId =
         typeof crypto !== "undefined" && crypto.randomUUID
@@ -887,6 +895,7 @@ export default function SettingsPage() {
           role: mapUiRoleToDbRole(userRole),
           permissions: {
             ...userPermissions,
+            login: generatedLogin,
             password: generatedPassword,
             status: userStatus,
           },

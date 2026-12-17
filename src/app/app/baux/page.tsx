@@ -409,7 +409,15 @@ const generateLeaseInitialPayments = (
     localStorage.setItem("gestimmo_paiements", JSON.stringify(currentPayments));
 
     // Automatically generate/ensure login and password for locataire
-    const creds = ensureTenantCredentials(upperTenant, upperUnit, upperProperty, parsedRent + parsedCharges);
+    const creds = ensureTenantCredentials(
+      upperTenant,
+      upperUnit,
+      upperProperty,
+      parsedRent + parsedCharges,
+      tenantObj?.phone,
+      tenantObj?.email,
+      tenantObj?.id
+    );
     setCreatedCredentials(creds);
 
     // Reset and close lease form, open credentials modal

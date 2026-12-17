@@ -51,7 +51,15 @@ function LocatairesPageInner() {
   const [selectedTenantIds, setSelectedTenantIds] = useState<string[]>([]);
 
   const handleShowCredentials = (tenant: any) => {
-    const creds = ensureTenantCredentials(tenant.name, tenant.unit, tenant.property, tenant.rent);
+    const creds = ensureTenantCredentials(
+      tenant.name,
+      tenant.unit,
+      tenant.property,
+      tenant.rent,
+      tenant.phone,
+      tenant.email,
+      tenant.id
+    );
     setSelectedCredential(creds);
     setIsCredModalOpen(true);
   };
@@ -215,7 +223,7 @@ function LocatairesPageInner() {
       });
 
       const newId = dbCreated ? dbCreated.id : `T-${Math.floor(1000 + Math.random() * 9000)}`;
-      const creds = ensureTenantCredentials(upperName, "-", "-", 0);
+      const creds = ensureTenantCredentials(upperName, "-", "-", 0, cleanPhone, newEmail, newId);
       const newTenant = {
         id: newId,
         name: upperName,

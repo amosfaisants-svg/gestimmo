@@ -118,12 +118,13 @@ export function generateOwnerCredentials(
 ) {
   const nameTrimmed = (ownerName || "").trim();
   const parts = nameTrimmed.toLowerCase().split(/\s+/);
+  const cleanPhone = (existingPhone || "").replace(/\s+/g, "").trim();
 
   let login = "";
-  if (existingEmail && existingEmail.trim() && existingEmail.includes("@")) {
+  if (cleanPhone) {
+    login = cleanPhone;
+  } else if (existingEmail && existingEmail.trim() && existingEmail.includes("@")) {
     login = existingEmail.trim().toLowerCase();
-  } else if (existingPhone && existingPhone.trim()) {
-    login = existingPhone.replace(/\s+/g, "");
   } else {
     login = parts.join(".") + "@email.com";
   }
@@ -174,11 +175,12 @@ export function ensureOwnerCredentials(
   const defaultCred = defaultOwnerCredentials[normName];
 
   if (typeof window === "undefined") {
+    const cleanPhone = (phone || "").replace(/\s+/g, "").trim();
     return {
       id: ownerId || "O-TEMP",
       name: ownerName,
       type: type || "particulier",
-      login: vaultCred?.login || defaultCred?.login || `${ownerName.toLowerCase().replace(/\s+/g, ".")}@email.com`,
+      login: vaultCred?.login || defaultCred?.login || cleanPhone || (email && email.trim().toLowerCase()) || `${ownerName.toLowerCase().replace(/\s+/g, ".")}@email.com`,
       password: vaultCred?.password || defaultCred?.password || "Prop1234!",
       createdAt: new Date().toISOString()
     };
@@ -214,7 +216,7 @@ export function ensureOwnerCredentials(
     };
   }
 
-  const finalEmail = email || targetOwner?.email || vaultCred?.login || defaultCred?.email || "";
+  const finalEmail = email || targetOwner?.email || defaultCred?.email || "";
   const finalPhone = phone || targetOwner?.phone || defaultCred?.phone || "";
   const resolvedId = ownerId || targetOwner?.id;
   const generated = generateOwnerCredentials(ownerName, finalEmail, finalPhone, resolvedId);
@@ -231,6 +233,10 @@ export function ensureOwnerCredentials(
     password: finalPassword,
     accountStatus: targetOwner?.accountStatus || "Actif"
   });
+  if (resolvedId) {
+    saveStoredVaultCredential(resolvedId, "login", finalLogin);
+    saveStoredVaultCredential(resolvedId, "password", finalPassword);
+  }
 
   if (targetOwner) {
     targetOwner.login = finalLogin;

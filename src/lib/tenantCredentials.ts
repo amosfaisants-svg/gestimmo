@@ -153,12 +153,13 @@ export function computeTenantCandidatePasswords(tenantName?: string, tenantId?: 
 export function generateTenantCredentials(tenantName: string, existingEmail?: string, existingPhone?: string, tenantId?: string) {
   const nameTrimmed = tenantName.trim();
   const parts = nameTrimmed.toLowerCase().split(/\s+/);
-  
+  const cleanPhone = (existingPhone || "").replace(/\s+/g, "").trim();
+
   let login = "";
-  if (existingEmail && existingEmail.trim() && existingEmail.includes("@")) {
+  if (cleanPhone) {
+    login = cleanPhone;
+  } else if (existingEmail && existingEmail.trim() && existingEmail.includes("@")) {
     login = existingEmail.trim().toLowerCase();
-  } else if (existingPhone && existingPhone.trim()) {
-    login = existingPhone.replace(/\s+/g, '');
   } else {
     login = parts.join('.');
   }
@@ -195,16 +196,25 @@ export function generateTenantCredentials(tenantName: string, existingEmail?: st
  * Ensures a tenant has credentials in gestimmo_locataires and returns them.
  * If credentials already exist for this tenant, returns the existing credentials.
  */
-export function ensureTenantCredentials(tenantName: string, unit?: string, property?: string, rent?: number): TenantCredential {
+export function ensureTenantCredentials(
+  tenantName: string,
+  unit?: string,
+  property?: string,
+  rent?: number,
+  phone?: string,
+  email?: string,
+  tenantId?: string
+): TenantCredential {
   const normName = tenantName.trim().toUpperCase();
   const vaultCred = getStoredVaultCredential('locataire', tenantName);
   const defaultCred = defaultTenantCredentials[normName];
+  const cleanPassedPhone = (phone || "").replace(/\s+/g, "").trim();
 
   if (typeof window === "undefined") {
     return {
-      id: "T-TEMP",
+      id: tenantId || "T-TEMP",
       name: tenantName,
-      login: vaultCred?.login || defaultCred?.login || `${tenantName.toLowerCase().replace(/\s+/g, '.')}@email.com`,
+      login: vaultCred?.login || defaultCred?.login || cleanPassedPhone || (email && email.trim().toLowerCase()) || `${tenantName.toLowerCase().replace(/\s+/g, '.')}@email.com`,
       password: vaultCred?.password || defaultCred?.password || "Loca1234!",
       createdAt: new Date().toISOString()
     };
@@ -214,7 +224,11 @@ export function ensureTenantCredentials(tenantName: string, unit?: string, prope
   const storedTenantsRaw = localStorage.getItem("gestimmo_locataires");
   const tenants: any[] = storedTenantsRaw ? JSON.parse(storedTenantsRaw) : [];
 
-  let targetTenant = tenants.find((t: any) => t.name && t.name.trim().toUpperCase() === normName);
+  let targetTenant = tenants.find(
+    (t: any) =>
+      (tenantId && t.id === tenantId) ||
+      (t.name && t.name.trim().toUpperCase() === normName)
+  );
 
   if (targetTenant && targetTenant.login && targetTenant.password && !targetTenant.password.includes("••••")) {
     saveStoredVaultCredential('locataire', tenantName, {
@@ -230,7 +244,7 @@ export function ensureTenantCredentials(tenantName: string, unit?: string, prope
       localStorage.setItem("gestimmo_locataires", JSON.stringify(tenants));
     }
     return {
-      id: targetTenant.id || "T-LOC",
+      id: targetTenant.id || tenantId || "T-LOC",
       companyId: targetTenant.companyId || targetTenant.company_id,
       name: targetTenant.name || tenantName,
       email: targetTenant.email,
@@ -246,10 +260,11 @@ export function ensureTenantCredentials(tenantName: string, unit?: string, prope
     };
   }
 
-  // Generate stable credentials
-  const email = targetTenant?.email || vaultCred?.login || defaultCred?.email || "";
-  const phone = targetTenant?.phone || defaultCred?.phone || "";
-  const generated = generateTenantCredentials(tenantName, email, phone, targetTenant?.id);
+  // Generate stable credentials (le numéro de téléphone est utilisé en priorité comme login)
+  const resolvedEmail = email || targetTenant?.email || defaultCred?.email || "";
+  const resolvedPhone = phone || targetTenant?.phone || defaultCred?.phone || "";
+  const resolvedId = tenantId || targetTenant?.id;
+  const generated = generateTenantCredentials(tenantName, resolvedEmail, resolvedPhone, resolvedId);
 
   const finalLogin = targetTenant?.login || vaultCred?.login || defaultCred?.login || generated.login;
   const finalPassword = (targetTenant?.password && !targetTenant.password.includes("••••") ? targetTenant.password : null) || vaultCred?.password || defaultCred?.password || generated.password;
@@ -259,20 +274,26 @@ export function ensureTenantCredentials(tenantName: string, unit?: string, prope
     password: finalPassword,
     accountStatus: targetTenant?.accountStatus || "Actif"
   });
+  if (resolvedId) {
+    saveStoredVaultCredential(resolvedId, 'login', finalLogin);
+    saveStoredVaultCredential(resolvedId, 'password', finalPassword);
+  }
 
   if (targetTenant) {
     targetTenant.login = finalLogin;
     targetTenant.password = finalPassword;
     targetTenant.role = "Locataire";
+    if (resolvedPhone && !targetTenant.phone) targetTenant.phone = resolvedPhone;
+    if (resolvedEmail && !targetTenant.email) targetTenant.email = resolvedEmail;
     if (unit) targetTenant.unit = unit;
     if (property) targetTenant.property = property;
     if (rent !== undefined) targetTenant.rent = rent;
   } else {
     targetTenant = {
-      id: defaultCred?.id || `T-${Math.floor(1000 + Math.random() * 9000)}`,
+      id: resolvedId || defaultCred?.id || `T-${Math.floor(1000 + Math.random() * 9000)}`,
       name: tenantName.trim(),
-      phone: phone || "+225 0102030405",
-      email: email || `${tenantName.toLowerCase().replace(/\s+/g, '.')}@email.com`,
+      phone: resolvedPhone || "",
+      email: resolvedEmail || "",
       unit: unit || "-",
       property: property || "-",
       rent: rent || 0,

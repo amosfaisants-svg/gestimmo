@@ -568,9 +568,6 @@ function NouveauProprietaireForm() {
 
     const cleanPhone = phone.replace(/\D/g, '');
 
-    // Ensure credentials automatically for owner / entreprise
-    const creds = ensureOwnerCredentials(trimmedNewNom, typeProprietaire, email, cleanPhone, generatedCode);
-
     let createdDbOwnerId: string | null = null;
     if (!isEditing || !editId) {
       const dbCreated = await createOwner({
@@ -585,6 +582,16 @@ function NouveauProprietaireForm() {
       });
       if (dbCreated) createdDbOwnerId = dbCreated.id;
     }
+
+    // Ensure credentials automatically for owner / entreprise (téléphone utilisé en priorité comme login)
+    const creds = ensureOwnerCredentials(
+      trimmedNewNom,
+      typeProprietaire,
+      email,
+      cleanPhone,
+      generatedCode,
+      editId || createdDbOwnerId || undefined
+    );
 
     const ownerFinalId = editId || createdDbOwnerId || (creds.id || `O-${Math.floor(100 + Math.random() * 900)}`);
 

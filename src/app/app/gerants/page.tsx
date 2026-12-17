@@ -145,8 +145,12 @@ export default function GerantsPage() {
             role: p.role === 'ADMINISTRATEUR' ? 'Super Admin' : p.role === 'COMPTABLE' ? 'Comptable' : p.role === 'AGENT_TERRAIN' ? 'Agent de terrain' : 'Gérant',
             phone: p.phone || '',
             email: p.email,
-            login: p.email,
-            password: '••••••••',
+            login:
+              (p.permissions as any)?.login ||
+              localMatch?.login ||
+              (p.phone ? p.phone.replace(/\s+/g, '') : '') ||
+              p.email,
+            password: (p.permissions as any)?.password || localMatch?.password || '••••••••',
             status: localMatch?.status || 'Actif',
             propertiesCount: localMatch?.propertiesCount || (localMatch?.assignedLogements?.length || 0),
             performance: localMatch?.performance || 0,
@@ -193,7 +197,12 @@ export default function GerantsPage() {
   };
 
   const handleSaveManager = async () => {
-    const generatedLogin = newEmail.trim().toLowerCase() || `${newName.trim().toLowerCase().replace(/\s+/g, ".")}@gestimmo.ci`;
+    const cleanPhone = newPhone.replace(/\D/g, '');
+    const cleanEmail = newEmail.trim().toLowerCase();
+    const generatedLogin =
+      cleanPhone ||
+      cleanEmail ||
+      `${newName.trim().toLowerCase().replace(/\s+/g, ".")}@gestimmo.ci`;
     const randomDigits = Math.floor(1000 + Math.random() * 9000);
     const generatedPassword = `Gerant${randomDigits}!`;
 
@@ -205,14 +214,15 @@ export default function GerantsPage() {
 
     const dbCreated = await createProfile({
       full_name: newName.trim().toUpperCase(),
-      email: newEmail.trim().toLowerCase() || generatedLogin,
-      phone: newPhone.replace(/\D/g, ''),
+      email: cleanEmail || generatedLogin,
+      phone: cleanPhone,
       role: dbRole,
       permissions: {
         canViewReceipts,
         canManageContracts,
         canManageDocuments,
         canManageLogements,
+        login: generatedLogin,
         password: generatedPassword,
         status: "Actif",
       }
@@ -224,8 +234,8 @@ export default function GerantsPage() {
       id: newManagerId,
       name: newName.trim().toUpperCase(),
       role: newRole,
-      phone: newPhone.replace(/\D/g, ''),
-      email: newEmail.trim().toLowerCase(),
+      phone: cleanPhone,
+      email: cleanEmail,
       login: generatedLogin,
       password: generatedPassword,
       status: "Actif",

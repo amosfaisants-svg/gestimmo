@@ -656,7 +656,8 @@ export const loadAllDataFromDatabase = async (forceRefresh = false): Promise<Ful
       const vaultLogin = getStoredVaultCredential(o.id, 'login');
       const vaultPass = getStoredVaultCredential(o.id, 'password');
 
-      let finalLogin = localMatch?.login || vaultLogin || (o.email ? o.email.toLowerCase() : `bailleur.${o.full_name.toLowerCase().replace(/[^a-z0-9]/g, '')}`);
+      const ownerPhoneLogin = o.phone ? o.phone.replace(/\s+/g, '').trim() : '';
+      let finalLogin = localMatch?.login || vaultLogin || ownerPhoneLogin || (o.email ? o.email.toLowerCase() : `bailleur.${o.full_name.toLowerCase().replace(/[^a-z0-9]/g, '')}`);
       let finalPass = localMatch?.password || vaultPass;
       if (!finalPass || finalPass.includes('••••')) {
         finalPass = `Proprio${o.id.slice(0, 4)}!`;
@@ -862,7 +863,8 @@ export const loadAllDataFromDatabase = async (forceRefresh = false): Promise<Ful
       const vaultLogin = getStoredVaultCredential(t.id, 'login');
       const vaultPass = getStoredVaultCredential(t.id, 'password');
 
-      let finalLogin = localMatch?.login || vaultLogin || (t.email ? t.email.toLowerCase() : `locataire.${t.full_name.toLowerCase().replace(/[^a-z0-9]/g, '')}`);
+      const tenantPhoneLogin = t.phone ? t.phone.replace(/\s+/g, '').trim() : '';
+      let finalLogin = localMatch?.login || vaultLogin || tenantPhoneLogin || (t.email ? t.email.toLowerCase() : `locataire.${t.full_name.toLowerCase().replace(/[^a-z0-9]/g, '')}`);
       let finalPass = localMatch?.password || vaultPass;
       if (!finalPass || finalPass.includes('••••')) {
         finalPass = `Locat${t.id.slice(0, 4)}!`;
@@ -1220,6 +1222,13 @@ export const loadAllDataFromDatabase = async (forceRefresh = false): Promise<Ful
         }
         saveStoredVaultCredential(p.id, 'password', realPassword);
 
+        const profilePhoneLogin = p.phone ? p.phone.replace(/\s+/g, '').trim() : '';
+        const profileLogin =
+          (typeof remotePerms.login === 'string' && remotePerms.login.trim()) ||
+          localMatch?.login ||
+          profilePhoneLogin ||
+          p.email;
+
         return {
           id: p.id,
           companyId: p.company_id || activeCompanyId,
@@ -1227,7 +1236,7 @@ export const loadAllDataFromDatabase = async (forceRefresh = false): Promise<Ful
           role: p.role === 'ADMINISTRATEUR' ? 'Super Admin' : p.role === 'COMPTABLE' ? 'Comptable' : p.role === 'AGENT_TERRAIN' ? 'Agent de terrain' : 'Gérant',
           phone: p.phone || '',
           email: p.email,
-          login: p.email,
+          login: profileLogin,
           password: realPassword,
           status: remotePerms.status === 'Inactif' ? 'Inactif' : (localMatch?.status || 'Actif'),
           propertiesCount: localMatch?.propertiesCount || 0,
@@ -1261,7 +1270,12 @@ export const loadAllDataFromDatabase = async (forceRefresh = false): Promise<Ful
             name: p.full_name || localUserMatch?.name || 'Utilisateur',
             email: p.email || localUserMatch?.email || '',
             phone: p.phone || localUserMatch?.phone || '',
-            login: p.email || localUserMatch?.login || '',
+            login:
+              (typeof remotePerms.login === 'string' && remotePerms.login.trim()) ||
+              localUserMatch?.login ||
+              (p.phone ? p.phone.replace(/\s+/g, '').trim() : '') ||
+              p.email ||
+              '',
             password:
               (typeof remotePerms.password === 'string' && remotePerms.password.trim()) ||
               localUserMatch?.password ||

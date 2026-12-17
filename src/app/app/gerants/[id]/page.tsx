@@ -112,8 +112,12 @@ export default function ManagerDetailsPage({ params }: { params: { id: string } 
             role: p.role === 'ADMINISTRATEUR' ? 'Super Admin' : p.role === 'COMPTABLE' ? 'Comptable' : p.role === 'AGENT_TERRAIN' ? 'Agent de terrain' : 'Gérant',
             phone: p.phone || '',
             email: p.email,
-            login: p.email,
-            password: '••••••••',
+            login:
+              (p.permissions as any)?.login ||
+              localMatch?.login ||
+              (p.phone ? p.phone.replace(/\s+/g, '') : '') ||
+              p.email,
+            password: (p.permissions as any)?.password || localMatch?.password || '••••••••',
             status: localMatch?.status || 'Actif',
             propertiesCount: localMatch?.propertiesCount || (localMatch?.assignedLogements?.length || 0),
             performance: localMatch?.performance || 0,

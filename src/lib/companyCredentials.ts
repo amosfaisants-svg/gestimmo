@@ -345,11 +345,15 @@ export function authenticateCompanyUser(loginInput: string, passwordInput: strin
     const uPhoneDigits = String(u.phone || "").replace(/\D/g, "");
 
     const matchesEmail = uEmail.length > 0 && (cleanInput === uEmail || cleanInput === uLogin);
+    const matchesLoginOnly = uLogin.length > 0 && cleanInput === uLogin;
     const matchesId = uId.length > 0 && cleanInput === uId;
     const matchesName = uName.length > 0 && cleanInput === uName;
-    const matchesPhone = digitsOnlyInput.length >= 8 && uPhoneDigits.length >= 8 && uPhoneDigits === digitsOnlyInput;
+    const matchesPhone =
+      digitsOnlyInput.length >= 6 &&
+      uPhoneDigits.length >= 6 &&
+      (uPhoneDigits === digitsOnlyInput || uPhoneDigits.includes(digitsOnlyInput) || digitsOnlyInput.includes(uPhoneDigits));
 
-    return matchesEmail || matchesId || matchesName || matchesPhone;
+    return matchesEmail || matchesLoginOnly || matchesId || matchesName || matchesPhone;
   });
 
   if (matchedUser) {
@@ -410,11 +414,15 @@ export function authenticateCompanyUser(loginInput: string, passwordInput: strin
     const mPhoneDigits = String(m.phone || "").replace(/\D/g, "");
 
     const matchesEmail = mEmail.length > 0 && (cleanInput === mEmail || cleanInput === mLogin);
+    const matchesLoginOnly = mLogin.length > 0 && cleanInput === mLogin;
     const matchesId = mId.length > 0 && cleanInput === mId;
     const matchesName = mName.length > 0 && cleanInput === mName;
-    const matchesPhone = digitsOnlyInput.length >= 8 && mPhoneDigits.length >= 8 && mPhoneDigits === digitsOnlyInput;
+    const matchesPhone =
+      digitsOnlyInput.length >= 6 &&
+      mPhoneDigits.length >= 6 &&
+      (mPhoneDigits === digitsOnlyInput || mPhoneDigits.includes(digitsOnlyInput) || digitsOnlyInput.includes(mPhoneDigits));
 
-    return matchesEmail || matchesId || matchesName || matchesPhone;
+    return matchesEmail || matchesLoginOnly || matchesId || matchesName || matchesPhone;
   });
 
   if (matchedGerant) {
@@ -544,10 +552,14 @@ export async function authenticateCompanyUserAsync(
     // Vérifier dans profiles avec contrôle strict du mot de passe stocké dans permissions.password
     const matchedProfile = profiles.find((p: any) => {
       const pEmail = (p.email || "").trim().toLowerCase();
+      const pLogin = (p.permissions?.login || "").trim().toLowerCase();
       const pPhone = String(p.phone || "").replace(/\D/g, "");
       const matchesId =
+        (pLogin && cleanInput === pLogin) ||
         (pEmail && cleanInput === pEmail) ||
-        (digitsOnly.length >= 8 && pPhone.length >= 8 && pPhone === digitsOnly);
+        (digitsOnly.length >= 6 &&
+          pPhone.length >= 6 &&
+          (pPhone === digitsOnly || pPhone.includes(digitsOnly) || digitsOnly.includes(pPhone)));
       if (!matchesId) return false;
 
       const remotePass = p.permissions?.password ? String(p.permissions.password).trim() : "";
@@ -566,6 +578,7 @@ export async function authenticateCompanyUserAsync(
           : matchedProfile.role === "AGENT_TERRAIN"
           ? "Agent de terrain"
           : "Gestionnaire";
+      const profilePhoneLogin = matchedProfile.phone ? String(matchedProfile.phone).replace(/\s+/g, "").trim() : "";
       return {
         id: matchedProfile.id,
         companyId: matchedProfile.company_id || DEFAULT_MAIN_COMPANY_ID,
@@ -573,7 +586,7 @@ export async function authenticateCompanyUserAsync(
         name: matchedProfile.full_name || "Collaborateur",
         email: matchedProfile.email || "",
         phone: matchedProfile.phone || "",
-        login: matchedProfile.email || matchedProfile.full_name,
+        login: matchedProfile.permissions?.login || profilePhoneLogin || matchedProfile.email || matchedProfile.full_name,
         password: inputPass,
         role: roleStr,
         status: matchedProfile.permissions?.status === "Inactif" ? "Inactif" : "Actif",
