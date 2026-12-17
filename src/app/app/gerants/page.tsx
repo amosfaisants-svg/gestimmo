@@ -213,6 +213,8 @@ export default function GerantsPage() {
         canManageContracts,
         canManageDocuments,
         canManageLogements,
+        password: generatedPassword,
+        status: "Actif",
       }
     });
 

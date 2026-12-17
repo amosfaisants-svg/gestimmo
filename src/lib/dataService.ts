@@ -2,6 +2,7 @@ import { supabase } from './supabase';
 import { Database } from './types/database';
 import { getStoredVaultCredential, saveStoredVaultCredential, getActiveCompanyId } from './authSession';
 import { sortPaymentsDesc, calculateTenantDelay } from './utils';
+import { getCompanyUsersForAgency, saveCompanyUsersForAgency, getDefaultPermissions, UserAccount } from './companyCredentials';
 
 export type OwnerRow = Database['public']['Tables']['owners']['Row'];
 export type PropertyRow = Database['public']['Tables']['properties']['Row'];
@@ -1207,9 +1208,13 @@ export const loadAllDataFromDatabase = async (forceRefresh = false): Promise<Ful
     // Synchronize to localStorage for offline / fast synchronous render fallback
     if (typeof window !== 'undefined') {
       const existingEquipe = getLocalFallback('gestimmo_equipe');
+      const existingAgencyUsers = getCompanyUsersForAgency(activeCompanyId);
       const equipeList = rawProfiles.map((p) => {
         const localMatch = Array.isArray(existingEquipe) ? existingEquipe.find((m: any) => m.id === p.id || m.email?.toLowerCase() === p.email?.toLowerCase()) : null;
-        let realPassword = localMatch?.password;
+        const remotePerms: any = p.permissions || {};
+        let realPassword =
+          (typeof remotePerms.password === 'string' && remotePerms.password.trim()) ||
+          localMatch?.password;
         if (!realPassword || realPassword.includes('••••')) {
           realPassword = getStoredVaultCredential(p.id, 'password') || 'Gest1234!';
         }
@@ -1217,13 +1222,14 @@ export const loadAllDataFromDatabase = async (forceRefresh = false): Promise<Ful
 
         return {
           id: p.id,
+          companyId: p.company_id || activeCompanyId,
           name: p.full_name,
           role: p.role === 'ADMINISTRATEUR' ? 'Super Admin' : p.role === 'COMPTABLE' ? 'Comptable' : p.role === 'AGENT_TERRAIN' ? 'Agent de terrain' : 'Gérant',
           phone: p.phone || '',
           email: p.email,
           login: p.email,
           password: realPassword,
-          status: localMatch?.status || 'Actif',
+          status: remotePerms.status === 'Inactif' ? 'Inactif' : (localMatch?.status || 'Actif'),
           propertiesCount: localMatch?.propertiesCount || 0,
           performance: localMatch?.performance || 0,
           collected: localMatch?.collected || 0,
@@ -1231,6 +1237,61 @@ export const loadAllDataFromDatabase = async (forceRefresh = false): Promise<Ful
           gerantPermissions: localMatch?.gerantPermissions || p.permissions || { canViewReceipts: true, canManageContracts: true, canManageDocuments: true, canManageLogements: true }
         };
       });
+
+      // Synchroniser les utilisateurs de CETTE agence uniquement (sans jamais toucher aux autres agences)
+      if (rawProfiles.length > 0) {
+        const syncedAgencyUsers: UserAccount[] = rawProfiles.map((p) => {
+          const emailLower = (p.email || '').trim().toLowerCase();
+          const localUserMatch = existingAgencyUsers.find(
+            (u) => u.id === p.id || (emailLower && (u.email || '').trim().toLowerCase() === emailLower)
+          );
+          const remotePerms: any = p.permissions || {};
+          const uiRole: UserAccount['role'] =
+            p.role === 'ADMINISTRATEUR'
+              ? 'Administrateur'
+              : p.role === 'COMPTABLE'
+              ? 'Comptable'
+              : p.role === 'AGENT_TERRAIN'
+              ? 'Agent de terrain'
+              : 'Gestionnaire';
+          return {
+            id: p.id,
+            companyId: p.company_id || activeCompanyId,
+            companyName: localUserMatch?.companyName,
+            name: p.full_name || localUserMatch?.name || 'Utilisateur',
+            email: p.email || localUserMatch?.email || '',
+            phone: p.phone || localUserMatch?.phone || '',
+            login: p.email || localUserMatch?.login || '',
+            password:
+              (typeof remotePerms.password === 'string' && remotePerms.password.trim()) ||
+              localUserMatch?.password ||
+              getStoredVaultCredential(p.id, 'password') ||
+              '••••••••',
+            role: uiRole,
+            status:
+              remotePerms.status === 'Inactif'
+                ? 'Inactif'
+                : remotePerms.status === 'En attente'
+                ? 'En attente'
+                : localUserMatch?.status || 'Actif',
+            dateAdded: p.created_at
+              ? new Date(p.created_at).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' })
+              : localUserMatch?.dateAdded || '01 Janv 2026',
+            permissions:
+              remotePerms.biens && remotePerms.parametres
+                ? {
+                    biens: remotePerms.biens,
+                    locataires: remotePerms.locataires,
+                    baux: remotePerms.baux,
+                    paiements: remotePerms.paiements,
+                    incidents: remotePerms.incidents,
+                    parametres: remotePerms.parametres,
+                  }
+                : localUserMatch?.permissions || getDefaultPermissions(uiRole),
+          };
+        });
+        saveCompanyUsersForAgency(activeCompanyId, syncedAgencyUsers);
+      }
 
       localStorage.setItem('gestimmo_equipe', JSON.stringify(equipeList));
       localStorage.setItem('gestimmo_proprietaires', JSON.stringify(owners));

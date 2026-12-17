@@ -1,7 +1,7 @@
 import { supabase } from "./supabase";
 import { isSupabaseConfigured, DEFAULT_COMPANY_ID } from "./dataService";
 import { saveStoredVaultCredential, getStoredVaultCredential } from "./authSession";
-import { getDefaultPermissions } from "./companyCredentials";
+import { getDefaultPermissions, saveCompanyUsersForAgency } from "./companyCredentials";
 
 export type SaaSPlanType = "Essai Gratuit" | "Starter" | "Professionnel" | "Entreprise";
 export type SaaSAgencyStatus = "Actif" | "En essai" | "Suspendu" | "Expiré";
@@ -289,8 +289,8 @@ export async function syncAgenciesWithSupabase(): Promise<SaaSAgency[]> {
               },
             })
             .eq("id", adminProfile.id)
-            .then(() => {})
-            .catch(() => {});
+            .then(() => { })
+            .catch(() => { });
         }
         mergedMap.set(comp.id, {
           ...existing,
@@ -433,13 +433,16 @@ export async function registerNewSaaSAgency(input: {
     password: input.password,
   });
 
-  // 3. Ajouter l'administrateur de l'agence dans gestimmo_company_users pour qu'il puisse se connecter sur /connexion
+  const adminProfileId =
+    typeof crypto !== "undefined" && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `USR-${Date.now().toString().slice(-4)}`;
+
+  // 3. Enregistrer UNIQUEMENT l'administrateur de cette nouvelle agence (aucun utilisateur existant d'une autre agence)
   if (typeof window !== "undefined") {
     try {
-      const rawUsers = localStorage.getItem("gestimmo_company_users");
-      const users = rawUsers ? JSON.parse(rawUsers) : [];
       const newAdminUser = {
-        id: `USR-${Date.now().toString().slice(-4)}`,
+        id: adminProfileId,
         companyId: newAgencyId,
         companyName: newAgency.name,
         name: newAgency.adminName,
@@ -447,16 +450,12 @@ export async function registerNewSaaSAgency(input: {
         phone: cleanPhone,
         login: cleanEmail,
         password: input.password,
-        role: "Administrateur",
-        status: status === "Suspendu" ? "Inactif" : "Actif",
+        role: "Administrateur" as const,
+        status: (status === "Suspendu" ? "Inactif" : "Actif") as "Actif" | "Inactif",
         dateAdded: today.toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric" }),
         permissions: getDefaultPermissions("Administrateur"),
       };
-      const updatedUsers = [
-        newAdminUser,
-        ...users.filter((u: any) => (u.email || "").toLowerCase() !== cleanEmail),
-      ];
-      localStorage.setItem("gestimmo_company_users", JSON.stringify(updatedUsers));
+      saveCompanyUsersForAgency(newAgencyId, [newAdminUser]);
 
       // Initialiser un espace de travail 100 % vierge pour cette nouvelle agence
       const emptyWorkspace = {
@@ -469,15 +468,47 @@ export async function registerNewSaaSAgency(input: {
         gestimmo_reversements: "[]",
         gestimmo_incidents: "[]",
         gestimmo_preavis: "[]",
-        gestimmo_equipe: "[]",
+        gestimmo_equipe: JSON.stringify([
+          {
+            id: adminProfileId,
+            companyId: newAgencyId,
+            name: newAgency.adminName,
+            role: "Super Admin",
+            phone: cleanPhone,
+            email: cleanEmail,
+            login: cleanEmail,
+            password: input.password,
+            status: status === "Suspendu" ? "Inactif" : "Actif",
+            propertiesCount: 0,
+            performance: 0,
+            collected: 0,
+            assignedLogements: [],
+            gerantPermissions: {
+              canViewReceipts: true,
+              canManageContracts: true,
+              canManageDocuments: true,
+              canManageLogements: true,
+            },
+          },
+        ]),
         gestimmo_notifications: "[]",
         gestimmo_messages: "[]",
+        gestimmo_connection_history: "[]",
         gestimmo_company_info: JSON.stringify({
           name: newAgency.name,
           email: cleanEmail,
           phone: cleanPhone,
           address: newAgency.address || "Abidjan, Côte d'Ivoire",
           logo: "",
+        }),
+        gestimmo_bank_info: JSON.stringify({
+          bankName: "",
+          iban: "",
+          bic: "",
+          accountOwner: newAgency.name,
+          waveMerchant: cleanPhone,
+          orangeMoney: "",
+          note: "Mentions légales figurant sur les reçus de paiement et avis d'échéance.",
         }),
       };
       localStorage.setItem(`gestimmo_workspace_${newAgencyId}`, JSON.stringify(emptyWorkspace));
@@ -499,13 +530,18 @@ export async function registerNewSaaSAgency(input: {
       });
 
       await (supabase.from("profiles") as any).upsert({
-        id: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : newAgencyId,
+        id: adminProfileId,
         company_id: newAgencyId,
         full_name: newAgency.adminName,
         email: cleanEmail,
         phone: cleanPhone,
         role: "ADMINISTRATEUR",
-        permissions: { all: true, password: input.password },
+        permissions: {
+          ...getDefaultPermissions("Administrateur"),
+          all: true,
+          password: input.password,
+          status: status === "Suspendu" ? "Inactif" : "Actif",
+        },
       });
     } catch (err) {
       console.error("Erreur sauvegarde Supabase nouvelle agence:", err);

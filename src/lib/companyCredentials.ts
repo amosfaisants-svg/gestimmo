@@ -1,4 +1,4 @@
-import { getStoredVaultCredential, saveStoredVaultCredential } from "./authSession";
+import { getStoredVaultCredential, saveStoredVaultCredential, DEFAULT_MAIN_COMPANY_ID } from "./authSession";
 import { supabase } from "./supabase";
 
 export interface ModulePermissions {
@@ -77,6 +77,7 @@ export const getDefaultPermissions = (role: string): UserPermissionRights => {
 export const defaultCompanyUsersList: UserAccount[] = [
   {
     id: "USR-001",
+    companyId: DEFAULT_MAIN_COMPANY_ID,
     name: "NGBONTTI",
     email: "direction@immogestion-pro.ci",
     phone: "+225 07 01 02 03 04",
@@ -89,6 +90,7 @@ export const defaultCompanyUsersList: UserAccount[] = [
   },
   {
     id: "USR-002",
+    companyId: DEFAULT_MAIN_COMPANY_ID,
     name: "Konan Patricia",
     email: "patricia.konan@immogestion-pro.ci",
     phone: "+225 05 08 09 10 11",
@@ -101,6 +103,7 @@ export const defaultCompanyUsersList: UserAccount[] = [
   },
   {
     id: "USR-003",
+    companyId: DEFAULT_MAIN_COMPANY_ID,
     name: "Yao Armand",
     email: "armand.yao@immogestion-pro.ci",
     phone: "+225 01 44 55 66 77",
@@ -113,6 +116,7 @@ export const defaultCompanyUsersList: UserAccount[] = [
   },
   {
     id: "USR-004",
+    companyId: DEFAULT_MAIN_COMPANY_ID,
     name: "konan othniel",
     email: "oty@yahoo.fr",
     phone: "0174820983",
@@ -125,54 +129,97 @@ export const defaultCompanyUsersList: UserAccount[] = [
   },
 ];
 
+const DEMO_USER_EMAILS = new Set(defaultCompanyUsersList.map((u) => u.email.toLowerCase()));
+
+function normalizeUserRecord(u: any, idx: number): UserAccount {
+  const emailLower = (u.email || "").trim().toLowerCase();
+  const explicitCompanyId = u.companyId || u.company_id || undefined;
+  // Rattacher explicitement les comptes historiques/démo sans companyId à l'agence principale
+  const resolvedCompanyId =
+    explicitCompanyId || (DEMO_USER_EMAILS.has(emailLower) ? DEFAULT_MAIN_COMPANY_ID : undefined);
+
+  return {
+    id: u.id || `USR-${String(idx + 1).padStart(3, "0")}`,
+    companyId: resolvedCompanyId,
+    companyName: u.companyName || undefined,
+    name: u.name || "Utilisateur",
+    email: u.email || "",
+    phone: u.phone || "",
+    login: u.login || u.email || u.name?.toLowerCase().replace(/\s+/g, "."),
+    password: u.password || "Gest1234!",
+    role: u.role || "Gestionnaire",
+    status: u.status || "Actif",
+    dateAdded: u.dateAdded || "01 Janv 2026",
+    permissions: u.permissions || getDefaultPermissions(u.role || "Gestionnaire"),
+  };
+}
+
 /**
- * Gets company users from localStorage or initializes with default list
+ * Retourne tous les utilisateurs d'entreprise enregistrés localement (multi-agences pour /connexion).
+ * N'injecte JAMAIS automatiquement les utilisateurs de démonstration dans les autres agences.
  */
 export function getCompanyUsers(): UserAccount[] {
-  if (typeof window === "undefined") return defaultCompanyUsersList;
+  if (typeof window === "undefined") return [];
 
   const storedRaw = localStorage.getItem("gestimmo_company_users");
   if (storedRaw) {
     try {
       const parsed: any[] = JSON.parse(storedRaw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        const normalized: UserAccount[] = parsed.map((u: any, idx: number) => ({
-          id: u.id || `USR-${String(idx + 1).padStart(3, "0")}`,
-          companyId: u.companyId || u.company_id || undefined,
-          companyName: u.companyName || undefined,
-          name: u.name || "Utilisateur",
-          email: u.email || "",
-          phone: u.phone || "",
-          login: u.login || u.email || u.name?.toLowerCase().replace(/\s+/g, "."),
-          password: u.password || "Gest1234!",
-          role: u.role || "Gestionnaire",
-          status: u.status || "Actif",
-          dateAdded: u.dateAdded || "01 Janv 2026",
-          permissions: u.permissions || getDefaultPermissions(u.role || "Gestionnaire"),
-        }));
-
-        defaultCompanyUsersList.forEach((defUser) => {
-          const exists = normalized.some(
-            (u) =>
-              (u.email && u.email.toLowerCase() === defUser.email.toLowerCase()) ||
-              (u.name && u.name.toLowerCase() === defUser.name.toLowerCase()) ||
-              (u.login && u.login.toLowerCase() === defUser.login.toLowerCase())
-          );
-          if (!exists) {
-            normalized.push(defUser);
-          }
-        });
-
-        localStorage.setItem("gestimmo_company_users", JSON.stringify(normalized));
-        return normalized;
+      if (Array.isArray(parsed)) {
+        return parsed.map((u, idx) => normalizeUserRecord(u, idx));
       }
     } catch (e) {
       console.error(e);
     }
   }
 
-  localStorage.setItem("gestimmo_company_users", JSON.stringify(defaultCompanyUsersList));
-  return defaultCompanyUsersList;
+  return [];
+}
+
+/**
+ * Retourne STRICTEMENT les utilisateurs appartenant à une agence donnée (isolation multi-tenant).
+ * Une nouvelle agence ne reçoit jamais les utilisateurs existants d'une autre agence ni les comptes démo.
+ */
+export function getCompanyUsersForAgency(companyId: string): UserAccount[] {
+  if (typeof window === "undefined" || !companyId) return [];
+
+  const isMainAgency = companyId === DEFAULT_MAIN_COMPANY_ID;
+  const allUsers = getCompanyUsers();
+
+  return allUsers.filter((u) => {
+    if (u.companyId) {
+      return u.companyId === companyId;
+    }
+    // Les très anciens comptes sans companyId appartiennent uniquement à l'agence principale historique
+    return isMainAgency;
+  });
+}
+
+/**
+ * Sauvegarde les utilisateurs d'une agence donnée dans gestimmo_company_users
+ * tout en préservant intact les utilisateurs des autres agences (multi-tenant).
+ */
+export function saveCompanyUsersForAgency(companyId: string, agencyUsers: UserAccount[]): UserAccount[] {
+  if (typeof window === "undefined" || !companyId) return agencyUsers;
+
+  const isMainAgency = companyId === DEFAULT_MAIN_COMPANY_ID;
+  const allUsers = getCompanyUsers();
+
+  const otherAgenciesUsers = allUsers.filter((u) => {
+    if (u.companyId) {
+      return u.companyId !== companyId;
+    }
+    return !isMainAgency;
+  });
+
+  const taggedAgencyUsers: UserAccount[] = agencyUsers.map((u, idx) => ({
+    ...normalizeUserRecord(u, idx),
+    companyId,
+  }));
+
+  const merged = [...otherAgenciesUsers, ...taggedAgencyUsers];
+  localStorage.setItem("gestimmo_company_users", JSON.stringify(merged));
+  return taggedAgencyUsers;
 }
 
 export const defaultGerantsList = [
@@ -277,8 +324,19 @@ export function authenticateCompanyUser(loginInput: string, passwordInput: strin
     console.error("Erreur lecture agences SaaS lors de la connexion:", e);
   }
 
-  // 2. Vérifier la liste des utilisateurs d'entreprise (gestimmo_company_users)
-  const companyUsers = getCompanyUsers();
+  // 2. Vérifier la liste des utilisateurs d'entreprise (gestimmo_company_users + comptes par défaut de l'agence principale uniquement)
+  const storedCompanyUsers = getCompanyUsers();
+  const companyUsers = [...storedCompanyUsers];
+  defaultCompanyUsersList.forEach((defUser) => {
+    const exists = companyUsers.some(
+      (u) =>
+        (u.email && u.email.toLowerCase() === defUser.email.toLowerCase()) ||
+        (u.login && u.login.toLowerCase() === defUser.login.toLowerCase())
+    );
+    if (!exists) {
+      companyUsers.push(defUser);
+    }
+  });
   const matchedUser = companyUsers.find((u) => {
     const uLogin = (u.login || "").trim().toLowerCase();
     const uEmail = (u.email || "").trim().toLowerCase();
@@ -510,7 +568,7 @@ export async function authenticateCompanyUserAsync(
           : "Gestionnaire";
       return {
         id: matchedProfile.id,
-        companyId: matchedProfile.company_id || "11111111-1111-1111-1111-111111111111",
+        companyId: matchedProfile.company_id || DEFAULT_MAIN_COMPANY_ID,
         companyName: comp?.name || "Agence GESTIMMO",
         name: matchedProfile.full_name || "Collaborateur",
         email: matchedProfile.email || "",
@@ -518,9 +576,25 @@ export async function authenticateCompanyUserAsync(
         login: matchedProfile.email || matchedProfile.full_name,
         password: inputPass,
         role: roleStr,
-        status: "Actif",
-        dateAdded: "01 Janv 2026",
-        permissions: getDefaultPermissions(roleStr),
+        status: matchedProfile.permissions?.status === "Inactif" ? "Inactif" : "Actif",
+        dateAdded: matchedProfile.created_at
+          ? new Date(matchedProfile.created_at).toLocaleDateString("fr-FR", {
+              day: "2-digit",
+              month: "short",
+              year: "numeric",
+            })
+          : "01 Janv 2026",
+        permissions:
+          matchedProfile.permissions?.biens && matchedProfile.permissions?.parametres
+            ? {
+                biens: matchedProfile.permissions.biens,
+                locataires: matchedProfile.permissions.locataires,
+                baux: matchedProfile.permissions.baux,
+                paiements: matchedProfile.permissions.paiements,
+                incidents: matchedProfile.permissions.incidents,
+                parametres: matchedProfile.permissions.parametres,
+              }
+            : getDefaultPermissions(roleStr),
       };
     }
   } catch (e) {

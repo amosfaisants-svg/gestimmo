@@ -32,6 +32,7 @@ const COMPANY_SCOPED_KEYS = [
   "gestimmo_messages",
   "gestimmo_connection_history",
   "gestimmo_company_info",
+  "gestimmo_bank_info",
 ];
 
 /**
@@ -113,6 +114,19 @@ export function switchCompanyWorkspace(newCompanyId: string, companyMetadata?: {
               logo: "",
             })
           );
+        } else if (key === "gestimmo_bank_info") {
+          localStorage.setItem(
+            key,
+            JSON.stringify({
+              bankName: "",
+              iban: "",
+              bic: "",
+              accountOwner: companyMetadata?.name || "",
+              waveMerchant: companyMetadata?.phone || "",
+              orangeMoney: "",
+              note: "Mentions légales figurant sur les reçus de paiement et avis d'échéance.",
+            })
+          );
         } else {
           localStorage.setItem(key, JSON.stringify([]));
         }
@@ -129,6 +143,19 @@ export function switchCompanyWorkspace(newCompanyId: string, companyMetadata?: {
               phone: companyMetadata?.phone || "",
               address: companyMetadata?.address || "Abidjan, Côte d'Ivoire",
               logo: "",
+            })
+          );
+        } else if (key === "gestimmo_bank_info") {
+          localStorage.setItem(
+            key,
+            JSON.stringify({
+              bankName: "",
+              iban: "",
+              bic: "",
+              accountOwner: companyMetadata?.name || "",
+              waveMerchant: companyMetadata?.phone || "",
+              orangeMoney: "",
+              note: "Mentions légales figurant sur les reçus de paiement et avis d'échéance.",
             })
           );
         } else {

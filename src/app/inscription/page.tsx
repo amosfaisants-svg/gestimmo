@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Building, User, Mail, Phone, Lock, Eye, EyeOff } from "lucide-react";
-import { createProfile, invalidateDatabaseCache } from "@/lib/dataService";
+import { invalidateDatabaseCache } from "@/lib/dataService";
 import { registerNewSaaSAgency } from "@/lib/superAdminService";
 import { setPortalSession } from "@/lib/authSession";
 import { getDefaultPermissions } from "@/lib/companyCredentials";
@@ -38,14 +38,6 @@ export default function InscriptionPage() {
           password: password || "Admin1234!",
           plan: "Essai Gratuit",
           status: "En essai",
-        });
-
-        await createProfile({
-          full_name: fullName,
-          email: cleanEmail,
-          phone: cleanPhone,
-          role: "ADMINISTRATEUR",
-          permissions: { all: true },
         });
 
         invalidateDatabaseCache();

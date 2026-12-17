@@ -44,14 +44,29 @@ import {
   restoreStoredFiles 
 } from "@/lib/storage";
 export type { CustomDocumentTemplate } from "@/lib/storage";
-import { syncRestoredDataToSupabase, isSupabaseConfigured, DEFAULT_COMPANY_ID } from "@/lib/dataService";
+import {
+  syncRestoredDataToSupabase,
+  isSupabaseConfigured,
+  DEFAULT_COMPANY_ID,
+  fetchProfiles,
+  createProfile,
+  updateProfile,
+  deleteProfile,
+} from "@/lib/dataService";
 import { supabase } from "@/lib/supabase";
 import { usePermissions } from "@/hooks/usePermissions";
 import { AccessDeniedCard } from "@/components/ui/AccessDeniedCard";
-import { UserPermissionRights, ModulePermissions, getDefaultPermissions } from "@/lib/companyCredentials";
+import {
+  UserAccount,
+  UserPermissionRights,
+  ModulePermissions,
+  getDefaultPermissions,
+  getCompanyUsersForAgency,
+  saveCompanyUsersForAgency,
+} from "@/lib/companyCredentials";
 import { cn } from "@/lib/utils";
 import { getStoredCompanyInfo, saveStoredCompanyInfo, fetchCompanyFromSupabase, CompanyInfo, defaultCompanyInfo } from "@/lib/companyInfo";
-import { getActiveCompanyId } from "@/lib/authSession";
+import { getActiveCompanyId, getPortalSession } from "@/lib/authSession";
 import {
   getGlobalPendingRentsVisibility,
   setGlobalPendingRentsVisibility,
@@ -59,70 +74,25 @@ import {
   setGlobalTenantOnlinePaymentEnabled,
 } from "@/lib/portalSettings";
 
-export interface UserAccount {
-  id: string;
-  name: string;
-  email: string;
-  phone: string;
-  login: string;
-  password: string;
-  role: "Administrateur" | "Gestionnaire" | "Comptable" | "Agent de terrain";
-  status: "Actif" | "En attente" | "Inactif";
-  dateAdded: string;
-  permissions: UserPermissionRights;
-}
+export type { UserAccount } from "@/lib/companyCredentials";
 
+const mapDbRoleToUiRole = (dbRole?: string | null): UserAccount["role"] => {
+  const r = (dbRole || "").toUpperCase();
+  if (r.includes("ADMIN")) return "Administrateur";
+  if (r.includes("COMPTA")) return "Comptable";
+  if (r.includes("AGENT") || r.includes("TERRAIN")) return "Agent de terrain";
+  return "Gestionnaire";
+};
 
-const defaultUsersList: UserAccount[] = [
-  {
-    id: "USR-001",
-    name: "Kouassi Jean-Philippe",
-    email: "jp.kouassi@immogestion-pro.ci",
-    phone: "+225 07 01 02 03 04",
-    login: "jp.kouassi@immogestion-pro.ci",
-    password: "Admin1234!",
-    role: "Administrateur",
-    status: "Actif",
-    dateAdded: "15 Janv 2026",
-    permissions: getDefaultPermissions("Administrateur"),
-  },
-  {
-    id: "USR-002",
-    name: "Konan Patricia",
-    email: "patricia.konan@immogestion-pro.ci",
-    phone: "+225 05 08 09 10 11",
-    login: "patricia.konan@immogestion-pro.ci",
-    password: "Gest5678!",
-    role: "Gestionnaire",
-    status: "Actif",
-    dateAdded: "01 Mars 2026",
-    permissions: getDefaultPermissions("Gestionnaire"),
-  },
-  {
-    id: "USR-003",
-    name: "Yao Armand",
-    email: "armand.yao@immogestion-pro.ci",
-    phone: "+225 01 44 55 66 77",
-    login: "armand.yao@immogestion-pro.ci",
-    password: "Compta9012!",
-    role: "Comptable",
-    status: "Actif",
-    dateAdded: "10 Juin 2026",
-    permissions: getDefaultPermissions("Comptable"),
-  },
-  {
-    id: "USR-004",
-    name: "konan othniel",
-    email: "oty@yahoo.fr",
-    phone: "0174820983",
-    login: "oty@yahoo.fr",
-    password: "Agent1234!",
-    role: "Agent de terrain",
-    status: "Actif",
-    dateAdded: "05 oct. 2026",
-    permissions: getDefaultPermissions("Agent de terrain"),
-  },
-];
+const mapUiRoleToDbRole = (uiRole: UserAccount["role"]): string => {
+  if (uiRole === "Administrateur") return "ADMINISTRATEUR";
+  if (uiRole === "Comptable") return "COMPTABLE";
+  if (uiRole === "Agent de terrain") return "AGENT_TERRAIN";
+  return "GESTIONNAIRE";
+};
+
+const isUuidString = (val?: string | null): boolean =>
+  Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val.trim()));
 
 export default function SettingsPage() {
   const { can } = usePermissions();
@@ -418,25 +388,127 @@ export default function SettingsPage() {
       setLastBackupDate(savedBackupDate);
     }
 
-    // Load Users
-    const savedUsers = localStorage.getItem("gestimmo_company_users");
-    if (savedUsers) {
-      try {
-        const parsed = JSON.parse(savedUsers);
-        // Ensure all users have permissions structure
-        const normalized = parsed.map((u: any) => ({
-          ...u,
-          login: u.login || u.email,
-          password: u.password || "Gest1234!",
-          permissions: u.permissions || getDefaultPermissions(u.role || "Gestionnaire"),
-        }));
-        setUsersList(normalized);
-      } catch (e) {
-        setUsersList(defaultUsersList);
+    // Load Users (STRICTEMENT isolés par agence — ne jamais charger les utilisateurs d'une autre agence)
+    const activeCompanyId = getActiveCompanyId();
+    const isMainAgency = activeCompanyId === DEFAULT_COMPANY_ID;
+    const localAgencyUsers = getCompanyUsersForAgency(activeCompanyId);
+
+    const buildSessionAdminFallback = (): UserAccount[] => {
+      const adminSession = getPortalSession("ADMIN");
+      const sessionCompanyId = adminSession?.companyId || adminSession?.company_id || "";
+      if (adminSession && (!sessionCompanyId || sessionCompanyId === activeCompanyId)) {
+        const adminRole = mapDbRoleToUiRole(adminSession.role || "Administrateur");
+        const adminEntry: UserAccount = {
+          id: adminSession.id || `USR-${Date.now().toString().slice(-4)}`,
+          companyId: activeCompanyId,
+          companyName: adminSession.companyName,
+          name: adminSession.name || "Administrateur",
+          email: adminSession.email || adminSession.login || "",
+          phone: adminSession.phone || "",
+          login: adminSession.login || adminSession.email || "",
+          password: adminSession.password || "••••••••",
+          role: adminRole,
+          status: "Actif",
+          dateAdded:
+            adminSession.dateAdded ||
+            new Date().toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric" }),
+          permissions: adminSession.permissions || getDefaultPermissions(adminRole),
+        };
+        return saveCompanyUsersForAgency(activeCompanyId, [adminEntry]);
       }
-    } else {
-      setUsersList(defaultUsersList);
-      localStorage.setItem("gestimmo_company_users", JSON.stringify(defaultUsersList));
+      return [];
+    };
+
+    const initialAgencyUsers =
+      localAgencyUsers.length > 0 ? localAgencyUsers : buildSessionAdminFallback();
+    setUsersList(initialAgencyUsers);
+
+    // Synchroniser avec Supabase (table profiles filtrée STRICTEMENT par activeCompanyId)
+    if (isSupabaseConfigured()) {
+      fetchProfiles()
+        .then((allRemoteProfiles) => {
+          const agencyRemoteProfiles = (allRemoteProfiles || []).filter((p) => {
+            if (isMainAgency) {
+              return !p.company_id || p.company_id === DEFAULT_COMPANY_ID;
+            }
+            return p.company_id === activeCompanyId;
+          });
+
+          if (agencyRemoteProfiles.length === 0) return;
+
+          const currentLocal = getCompanyUsersForAgency(activeCompanyId);
+          const mergedMap = new Map<string, UserAccount>();
+
+          agencyRemoteProfiles.forEach((p) => {
+            const emailLower = (p.email || "").trim().toLowerCase();
+            const localMatch = currentLocal.find(
+              (u) =>
+                u.id === p.id ||
+                (emailLower && (u.email || "").trim().toLowerCase() === emailLower)
+            );
+            const uiRole = mapDbRoleToUiRole(p.role);
+            const remotePerms: any = p.permissions || {};
+            const resolvedPerms: UserPermissionRights =
+              remotePerms.biens && remotePerms.parametres
+                ? {
+                    biens: remotePerms.biens,
+                    locataires: remotePerms.locataires,
+                    baux: remotePerms.baux,
+                    paiements: remotePerms.paiements,
+                    incidents: remotePerms.incidents,
+                    parametres: remotePerms.parametres,
+                  }
+                : localMatch?.permissions || getDefaultPermissions(uiRole);
+
+            const key = emailLower || p.id;
+            mergedMap.set(key, {
+              id: p.id,
+              companyId: p.company_id || activeCompanyId,
+              companyName: localMatch?.companyName,
+              name: p.full_name || localMatch?.name || "Utilisateur",
+              email: p.email || localMatch?.email || "",
+              phone: p.phone || localMatch?.phone || "",
+              login: p.email || localMatch?.login || "",
+              password:
+                (typeof remotePerms.password === "string" && remotePerms.password.trim()) ||
+                localMatch?.password ||
+                "••••••••",
+              role: uiRole,
+              status:
+                remotePerms.status === "Inactif"
+                  ? "Inactif"
+                  : remotePerms.status === "En attente"
+                  ? "En attente"
+                  : localMatch?.status || "Actif",
+              dateAdded: p.created_at
+                ? new Date(p.created_at).toLocaleDateString("fr-FR", {
+                    day: "2-digit",
+                    month: "short",
+                    year: "numeric",
+                  })
+                : localMatch?.dateAdded || "01 Janv 2026",
+              permissions: resolvedPerms,
+            });
+          });
+
+          // Conserver aussi les utilisateurs créés localement pour CETTE agence (uniquement) pas encore dans Supabase
+          currentLocal.forEach((u) => {
+            if (u.companyId && u.companyId !== activeCompanyId) return;
+            const key = (u.email || "").trim().toLowerCase() || u.id;
+            if (!mergedMap.has(key)) {
+              mergedMap.set(key, { ...u, companyId: activeCompanyId });
+            }
+          });
+
+          const finalAgencyUsers = saveCompanyUsersForAgency(
+            activeCompanyId,
+            Array.from(mergedMap.values())
+          );
+          setUsersList(finalAgencyUsers);
+        })
+        .catch((err) => {
+          console.warn("Erreur chargement utilisateurs agence depuis Supabase:", err);
+        });
     }
 
     // Load Bank Info
@@ -445,6 +517,16 @@ export default function SettingsPage() {
       try {
         setBankInfo(JSON.parse(savedBank));
       } catch (e) {}
+    } else if (!isMainAgency) {
+      setBankInfo({
+        bankName: "",
+        iban: "",
+        bic: "",
+        accountOwner: getStoredCompanyInfo().name || "",
+        waveMerchant: getStoredCompanyInfo().phone || "",
+        orangeMoney: "",
+        note: "Mentions légales figurant sur les reçus de paiement et avis d'échéance.",
+      });
     }
 
     // Load Company Info & Logo
@@ -659,8 +741,9 @@ export default function SettingsPage() {
 
 
   const handleSaveUsersList = (updated: UserAccount[]) => {
-    setUsersList(updated);
-    localStorage.setItem("gestimmo_company_users", JSON.stringify(updated));
+    const activeCompanyId = getActiveCompanyId();
+    const saved = saveCompanyUsersForAgency(activeCompanyId, updated);
+    setUsersList(saved);
   };
 
   const handleRoleChange = (newRole: UserAccount["role"]) => {
@@ -682,19 +765,26 @@ export default function SettingsPage() {
     });
   };
 
-  const handleCreateOrUpdateUser = (e: React.FormEvent) => {
+  const handleCreateOrUpdateUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!userName.trim() || !userEmail.trim()) {
       alert("Veuillez renseigner le nom et l'adresse email.");
       return;
     }
 
+    const activeCompanyId = getActiveCompanyId();
+    const cleanName = userName.trim();
+    const cleanEmail = userEmail.trim().toLowerCase();
+    const cleanPhone = userPhone.trim();
+
     if (editingUser) {
       const updatedUser: UserAccount = {
         ...editingUser,
-        name: userName,
-        email: userEmail,
-        phone: userPhone,
+        companyId: activeCompanyId,
+        name: cleanName,
+        email: cleanEmail,
+        login: editingUser.login || cleanEmail,
+        phone: cleanPhone,
         role: userRole,
         status: userStatus,
         permissions: userPermissions,
@@ -702,7 +792,24 @@ export default function SettingsPage() {
 
       const updatedList = usersList.map((u) => (u.id === editingUser.id ? updatedUser : u));
       handleSaveUsersList(updatedList);
-      showToast(`Utilisateur "${userName}" mis à jour avec succès.`);
+
+      if (isSupabaseConfigured() && isUuidString(editingUser.id)) {
+        updateProfile(editingUser.id, {
+          full_name: cleanName,
+          email: cleanEmail,
+          phone: cleanPhone || null,
+          role: mapUiRoleToDbRole(userRole),
+          permissions: {
+            ...userPermissions,
+            ...(updatedUser.password && !updatedUser.password.includes("••••")
+              ? { password: updatedUser.password }
+              : {}),
+            status: userStatus,
+          },
+        }).catch((err) => console.warn("Erreur mise à jour profil Supabase:", err));
+      }
+
+      showToast(`Utilisateur "${cleanName}" mis à jour avec succès.`);
       setIsAddUserModalOpen(false);
       setEditingUser(null);
     } else {
@@ -710,13 +817,38 @@ export default function SettingsPage() {
       const prefix = userRole === "Administrateur" ? "Admin" : userRole === "Comptable" ? "Compta" : "Gest";
       const randomDigits = Math.floor(1000 + Math.random() * 9000);
       const generatedPassword = `${prefix}${randomDigits}!`;
-      const generatedLogin = userEmail.trim().toLowerCase();
+      const generatedLogin = cleanEmail;
+
+      let createdId =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `USR-${Date.now().toString().slice(-4)}`;
+
+      if (isSupabaseConfigured()) {
+        const dbCreated = await createProfile({
+          id: isUuidString(createdId) ? createdId : undefined,
+          company_id: activeCompanyId,
+          full_name: cleanName,
+          email: cleanEmail,
+          phone: cleanPhone || null,
+          role: mapUiRoleToDbRole(userRole),
+          permissions: {
+            ...userPermissions,
+            password: generatedPassword,
+            status: userStatus,
+          },
+        });
+        if (dbCreated?.id) {
+          createdId = dbCreated.id;
+        }
+      }
 
       const newUser: UserAccount = {
-        id: `USR-${String(usersList.length + 1).padStart(3, "0")}`,
-        name: userName.trim(),
-        email: userEmail.trim(),
-        phone: userPhone.trim(),
+        id: createdId,
+        companyId: activeCompanyId,
+        name: cleanName,
+        email: cleanEmail,
+        phone: cleanPhone,
         login: generatedLogin,
         password: generatedPassword,
         role: userRole,
@@ -759,6 +891,9 @@ export default function SettingsPage() {
   const handleDeleteUser = (id: string) => {
     const updated = usersList.filter((u) => u.id !== id);
     handleSaveUsersList(updated);
+    if (isSupabaseConfigured() && isUuidString(id)) {
+      deleteProfile(id).catch((err) => console.warn("Erreur suppression profil Supabase:", err));
+    }
     setUserToDelete(null);
     showToast("Utilisateur supprimé de la gestion d'entreprise.");
   };
@@ -767,6 +902,15 @@ export default function SettingsPage() {
     const nextStatus = user.status === "Actif" ? "Inactif" : "Actif";
     const updated = usersList.map((u) => (u.id === user.id ? { ...u, status: nextStatus as any } : u));
     handleSaveUsersList(updated);
+    if (isSupabaseConfigured() && isUuidString(user.id)) {
+      updateProfile(user.id, {
+        permissions: {
+          ...(user.permissions || getDefaultPermissions(user.role)),
+          ...(user.password && !user.password.includes("••••") ? { password: user.password } : {}),
+          status: nextStatus,
+        },
+      }).catch((err) => console.warn("Erreur mise à jour statut profil Supabase:", err));
+    }
     showToast(`Statut de ${user.name} passé à "${nextStatus}".`);
   };
 
