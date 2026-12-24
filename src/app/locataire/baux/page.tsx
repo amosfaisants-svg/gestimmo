@@ -46,19 +46,19 @@ export default function LocataireBauxPage() {
       }
 
 
-    const tenantName = user?.name || "Cora Richards";
+    const tenantName = user?.name || "";
     const normTenantName = tenantName.trim().toUpperCase();
 
     // Check if there is an existing preavis in gestimmo_preavis
     const storedPreavis = localStorage.getItem("gestimmo_preavis");
-    if (storedPreavis) {
+    if (storedPreavis && (user?.id || normTenantName)) {
       try {
         const prvArr: any[] = JSON.parse(storedPreavis);
         const foundPrv = prvArr.find(
           (p) =>
             p.status === "EN PRÉAVIS" &&
             ((user?.id && p.leaseId === user.id) ||
-              (p.tenant && p.tenant.trim().toUpperCase() === normTenantName))
+              (normTenantName && p.tenant && p.tenant.trim().toUpperCase() === normTenantName))
         );
         if (foundPrv) setCurrentPreavis(foundPrv);
       } catch (e) {}
@@ -67,29 +67,30 @@ export default function LocataireBauxPage() {
     let lease: any = null;
     let tenantLeaseIds: string[] = [];
     const storedBaux = localStorage.getItem("gestimmo_baux");
-    if (storedBaux) {
+    if (storedBaux && (user?.id || normTenantName)) {
       try {
         const rawBaux: any[] = JSON.parse(storedBaux);
         const baux = checkAndAutoRenewLeases(rawBaux);
         const matchingBaux = baux.filter(
           (b) =>
-            (user?.id && b.tenantId === user.id) ||
-            (b.tenant && b.tenant.trim().toUpperCase() === normTenantName)
+            (user?.id && b.tenantId && String(b.tenantId) === String(user.id)) ||
+            (normTenantName && b.tenant && b.tenant.trim().toUpperCase() === normTenantName)
         );
         tenantLeaseIds = matchingBaux.map((b) => b.id);
-        const found = matchingBaux.find((b) => b.status === "ACTIF" || b.status === "EN PRÉAVIS") || matchingBaux[0];
+        const found = matchingBaux.find(
+          (b) => b.status === "ACTIF" || b.status === "EN PRÉAVIS" || b.status === "EN_PRÉAVIS"
+        );
         if (found) {
           lease = found;
-          setActiveLease(found);
         }
       } catch (e) {
         console.error(e);
       }
     }
+    setActiveLease(lease);
 
-    const currentLeaseId = lease?.id || "B-2026-084";
-    if (currentLeaseId && !tenantLeaseIds.includes(currentLeaseId)) {
-      tenantLeaseIds.push(currentLeaseId);
+    if (lease?.id && !tenantLeaseIds.includes(lease.id)) {
+      tenantLeaseIds.push(lease.id);
     }
 
     // 1. Fetch "Documents des baux" for all leases of this tenant
@@ -174,12 +175,13 @@ export default function LocataireBauxPage() {
 
   const handleTenantSubmitNotice = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!activeLease) return;
 
     const tName = currentUser?.name || activeLease?.tenant || "Locataire";
-    const uId = activeLease?.unit || currentUser?.unit || "A-101";
-    const pName = activeLease?.property || currentUser?.property || "Bien Immobilier";
-    const lId = activeLease?.id || "B-2026-084";
-    const rentVal = activeLease?.rent || currentUser?.rent || 200000;
+    const uId = activeLease?.unit || "";
+    const pName = activeLease?.property || "";
+    const lId = activeLease?.id || "";
+    const rentVal = Number(activeLease?.rent || 0);
 
     const exitFormatted = calculateExitDate(noticeDate, noticeDuration);
     const notifFormatted = new Date(noticeDate).toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric" });
@@ -260,17 +262,18 @@ export default function LocataireBauxPage() {
     alert(`Votre préavis de départ a bien été transmis à l'agence. Date d'effet / libération des lieux prévue : ${exitFormatted}.`);
   };
 
-  const leaseId = getLeaseDisplayCode(activeLease?.id || activeLease || "B-2026-084");
-  const tenantName = currentUser?.name || activeLease?.tenant || "Cora Richards";
-  const propertyName = activeLease?.property || currentUser?.property || "Résidence Les Flamboyants";
-  const unitId = formatUnitDisplay(activeLease?.unit || currentUser?.unit || "A-101");
-  const startDate = activeLease?.start || "12 Août 2026";
-  const endDate = activeLease?.end || "11 Août 2027";
-  const rentAmount = activeLease?.rent !== undefined && activeLease?.rent !== null ? Number(activeLease.rent) : (currentUser?.rent || 250000);
+  const hasActiveLease = Boolean(activeLease);
+  const leaseId = activeLease ? getLeaseDisplayCode(activeLease.id || activeLease) : "";
+  const tenantName = currentUser?.name || activeLease?.tenant || "Locataire";
+  const propertyName = activeLease?.property || "";
+  const unitId = activeLease?.unit ? formatUnitDisplay(activeLease.unit) : "";
+  const startDate = activeLease?.start || "";
+  const endDate = activeLease?.end || "";
+  const rentAmount = activeLease?.rent !== undefined && activeLease?.rent !== null ? Number(activeLease.rent) : 0;
   const chargesAmount = activeLease?.charges !== undefined && activeLease?.charges !== null ? Number(activeLease.charges) : 0;
   const totalAmount = rentAmount + chargesAmount;
 
-  const isPreavisActive = activeLease?.status === "EN PRÉAVIS" || currentPreavis?.status === "EN PRÉAVIS";
+  const isPreavisActive = activeLease?.status === "EN PRÉAVIS" || activeLease?.status === "EN_PRÉAVIS" || currentPreavis?.status === "EN PRÉAVIS";
 
   const handleDownloadContract = async () => {
     setIsDownloading(true);
@@ -374,141 +377,192 @@ export default function LocataireBauxPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-gray-900">Mon Contrat de Bail</h1>
-          <p className="text-sm text-gray-500 mt-1">Consultez les informations de votre bail en cours.</p>
+          <p className="text-sm text-gray-500 mt-1">
+            {hasActiveLease
+              ? "Consultez les informations de votre bail en cours."
+              : "Statut de votre dossier locatif auprès de l'agence."}
+          </p>
         </div>
 
-        {!isPreavisActive ? (
-          <button
-            onClick={() => setIsNoticeModalOpen(true)}
-            className="bg-amber-500 text-white hover:bg-amber-600 px-4 py-2 rounded-xl text-sm font-semibold transition-colors shadow-sm flex items-center justify-center gap-2 w-fit"
-          >
-            <Clock className="w-4 h-4" /> Donner mon préavis de départ
-          </button>
-        ) : (
-          <div className="bg-amber-100 border border-amber-300 text-amber-900 px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2">
-            <Clock className="w-4 h-4 text-amber-700" /> Préavis en cours - Sortie le {currentPreavis?.exitDate || activeLease?.preavisExitDate || "prochainement"}
-          </div>
+        {hasActiveLease && (
+          !isPreavisActive ? (
+            <button
+              onClick={() => setIsNoticeModalOpen(true)}
+              className="bg-amber-500 text-white hover:bg-amber-600 px-4 py-2 rounded-xl text-sm font-semibold transition-colors shadow-sm flex items-center justify-center gap-2 w-fit"
+            >
+              <Clock className="w-4 h-4" /> Donner mon préavis de départ
+            </button>
+          ) : (
+            <div className="bg-amber-100 border border-amber-300 text-amber-900 px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2">
+              <Clock className="w-4 h-4 text-amber-700" /> Préavis en cours - Sortie le {currentPreavis?.exitDate || activeLease?.preavisExitDate || "prochainement"}
+            </div>
+          )
         )}
       </div>
 
-      {/* Active Preavis Banner */}
-      {isPreavisActive && (
-        <div className="bg-amber-50 border-2 border-amber-300 p-5 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 bg-amber-100 text-amber-800 rounded-xl flex items-center justify-center shrink-0 font-bold">
-              <Clock className="w-5 h-5" />
+      {!hasActiveLease ? (
+        <div className="bg-white p-8 rounded-2xl border border-app-border shadow-sm space-y-6">
+          <div className="flex flex-col items-center text-center py-6 max-w-lg mx-auto space-y-4">
+            <div className="w-16 h-16 rounded-2xl bg-amber-50 text-amber-600 border border-amber-200 flex items-center justify-center">
+              <Clock className="w-8 h-8" />
             </div>
-            <div>
-              <h3 className="text-base font-bold text-amber-950">Préavis de départ en cours</h3>
-              <p className="text-xs text-amber-800 mt-0.5">
-                Notification transmise le <strong>{currentPreavis?.requestDate || "récemment"}</strong>. Libération des lieux fixée au <strong>{currentPreavis?.exitDate || activeLease?.preavisExitDate || "fin du préavis"}</strong>.
-              </p>
-              {currentPreavis?.reason && (
-                <p className="text-xs text-amber-700 mt-1 italic">Motif : {currentPreavis.reason}</p>
+            <Badge variant="warning" dot>En attente de signature de bail</Badge>
+            <h2 className="text-xl font-bold text-gray-900">
+              En attente de signature de votre contrat de bail
+            </h2>
+            <p className="text-sm text-gray-600 leading-relaxed">
+              Votre compte locataire est bien actif, mais aucun contrat de bail n&apos;a encore été créé ou signé pour votre dossier. Dès que votre agence gestionnaire enregistrera votre bail, les détails de votre logement, les conditions financières et votre contrat PDF seront disponibles ici.
+            </p>
+          </div>
+
+          <div className="pt-6 border-t border-app-border">
+            <h3 className="text-sm font-semibold text-gray-900 mb-4">Mes documents annexes</h3>
+            {attachedDocuments.length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {attachedDocuments.map((doc) => (
+                  <div 
+                    key={doc.id || doc.name}
+                    onClick={() => handleDownloadDoc(doc)}
+                    className="border border-app-border rounded-xl p-4 flex items-center justify-between hover:border-primary group transition-colors cursor-pointer bg-gray-50"
+                  >
+                    <div className="flex items-center min-w-0 mr-3">
+                      <FileText className="w-5 h-5 text-primary group-hover:text-primary mr-3 shrink-0 transition-colors" />
+                      <div className="truncate">
+                        <p className="text-sm font-semibold text-gray-900 truncate" title={doc.name}>{doc.name}</p>
+                        <p className="text-xs text-gray-500 truncate">{doc.date || doc.source || "Document du locataire"}</p>
+                      </div>
+                    </div>
+                    <Download className="w-4 h-4 text-gray-400 group-hover:text-primary shrink-0 transition-colors" />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-sm text-gray-500 italic py-2">Aucun document rattaché pour le moment.</p>
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Active Preavis Banner */}
+          {isPreavisActive && (
+            <div className="bg-amber-50 border-2 border-amber-300 p-5 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 bg-amber-100 text-amber-800 rounded-xl flex items-center justify-center shrink-0 font-bold">
+                  <Clock className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-amber-950">Préavis de départ en cours</h3>
+                  <p className="text-xs text-amber-800 mt-0.5">
+                    Notification transmise le <strong>{currentPreavis?.requestDate || "récemment"}</strong>. Libération des lieux fixée au <strong>{currentPreavis?.exitDate || activeLease?.preavisExitDate || "fin du préavis"}</strong>.
+                  </p>
+                  {currentPreavis?.reason && (
+                    <p className="text-xs text-amber-700 mt-1 italic">Motif : {currentPreavis.reason}</p>
+                  )}
+                </div>
+              </div>
+              <Badge dot variant="warning" className="shrink-0 text-xs px-3 py-1">
+                EN PRÉAVIS DE DÉPART
+              </Badge>
+            </div>
+          )}
+
+          <div className="bg-white p-8 rounded-2xl border border-app-border shadow-sm">
+            <div className="flex flex-col md:flex-row md:items-center justify-between border-b border-app-border pb-6 mb-6 gap-4">
+              <div>
+                <h2 className="text-xl font-bold text-gray-900 flex items-center gap-3">
+                  Contrat N° {leaseId}
+                  <Badge variant={isPreavisActive ? "warning" : "success"}>
+                    {isPreavisActive ? "En préavis" : "Actif"}
+                  </Badge>
+                </h2>
+                <p className="text-sm text-gray-500 mt-1">Géré et certifié avec GESTIMMO</p>
+              </div>
+              <button 
+                onClick={handleDownloadContract}
+                disabled={isDownloading}
+                className="bg-primary text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-primary/90 transition-colors flex items-center shadow-sm w-fit disabled:opacity-50"
+              >
+                {isDownloading ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Download className="h-4 w-4 mr-2" />}
+                {isDownloading ? "Téléchargement..." : "Télécharger (PDF)"}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+              <div>
+                <h3 className="text-sm font-semibold text-gray-900 uppercase tracking-wider mb-4 flex items-center">
+                  <Calendar className="w-4 h-4 mr-2 text-primary" /> Période de validité
+                </h3>
+                <div className="bg-gray-50 rounded-xl p-4 border border-app-border space-y-3">
+                  <div className="flex justify-between items-center">
+                    <div>
+                      <p className="text-xs text-gray-500 mb-1">Date d'effet</p>
+                      <p className="text-sm font-bold text-gray-900">{startDate}</p>
+                    </div>
+                    <div className="w-8 h-[1px] bg-gray-300"></div>
+                    <div className="text-right">
+                      <p className="text-xs text-gray-500 mb-1">Date de fin</p>
+                      <p className="text-sm font-bold text-gray-900">{endDate}</p>
+                    </div>
+                  </div>
+
+                  <div className="pt-3 border-t border-app-border flex items-start gap-2 text-xs text-gray-600">
+                    <CheckCircle2 className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+                    <span>
+                      En l'absence de résiliation à la date d'échéance, ce bail est automatiquement reconduit de 1 an chaque année.
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <h3 className="text-sm font-semibold text-gray-900 uppercase tracking-wider mb-4 flex items-center">
+                  <ShieldCheck className="w-4 h-4 mr-2 text-primary" /> Conditions Financières
+                </h3>
+                <div className="space-y-3">
+                  <div className="flex justify-between items-center">
+                    <span className="text-sm text-gray-600">Loyer de base mensuel</span>
+                    <span className="text-sm font-bold text-gray-900">{formatFCFA(rentAmount)}</span>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="text-sm text-gray-600">Charges forfaitaires</span>
+                    <span className="text-sm font-bold text-gray-900">{formatFCFA(chargesAmount)}</span>
+                  </div>
+                  <div className="flex justify-between items-center pt-3 border-t border-app-border">
+                    <span className="text-sm font-semibold text-gray-900">Total Mensuel</span>
+                    <span className="text-lg font-bold text-primary">{formatFCFA(totalAmount)}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-8 pt-6 border-t border-app-border">
+              <h3 className="text-sm font-semibold text-gray-900 mb-4">Mes documents annexes</h3>
+              {attachedDocuments.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {attachedDocuments.map((doc) => (
+                    <div 
+                      key={doc.id || doc.name}
+                      onClick={() => handleDownloadDoc(doc)}
+                      className="border border-app-border rounded-xl p-4 flex items-center justify-between hover:border-primary group transition-colors cursor-pointer bg-gray-50"
+                    >
+                      <div className="flex items-center min-w-0 mr-3">
+                        <FileText className="w-5 h-5 text-primary group-hover:text-primary mr-3 shrink-0 transition-colors" />
+                        <div className="truncate">
+                          <p className="text-sm font-semibold text-gray-900 truncate" title={doc.name}>{doc.name}</p>
+                          <p className="text-xs text-gray-500 truncate">{doc.date || doc.source || "Document du locataire"}</p>
+                        </div>
+                      </div>
+                      <Download className="w-4 h-4 text-gray-400 group-hover:text-primary shrink-0 transition-colors" />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-sm text-gray-500 italic py-2">Aucun document rattaché au locataire ou à ses baux.</p>
               )}
             </div>
           </div>
-          <Badge dot variant="warning" className="shrink-0 text-xs px-3 py-1">
-            EN PRÉAVIS DE DÉPART
-          </Badge>
-        </div>
+        </>
       )}
-
-      <div className="bg-white p-8 rounded-2xl border border-app-border shadow-sm">
-        <div className="flex flex-col md:flex-row md:items-center justify-between border-b border-app-border pb-6 mb-6 gap-4">
-          <div>
-            <h2 className="text-xl font-bold text-gray-900 flex items-center gap-3">
-              Contrat N° {leaseId}
-              <Badge variant={isPreavisActive ? "warning" : "success"}>
-                {isPreavisActive ? "En préavis" : "Actif"}
-              </Badge>
-            </h2>
-            <p className="text-sm text-gray-500 mt-1">Géré et certifié avec GESTIMMO</p>
-          </div>
-          <button 
-            onClick={handleDownloadContract}
-            disabled={isDownloading}
-            className="bg-primary text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-primary/90 transition-colors flex items-center shadow-sm w-fit disabled:opacity-50"
-          >
-            {isDownloading ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Download className="h-4 w-4 mr-2" />}
-            {isDownloading ? "Téléchargement..." : "Télécharger (PDF)"}
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-          <div>
-            <h3 className="text-sm font-semibold text-gray-900 uppercase tracking-wider mb-4 flex items-center">
-              <Calendar className="w-4 h-4 mr-2 text-primary" /> Période de validité
-            </h3>
-            <div className="bg-gray-50 rounded-xl p-4 border border-app-border space-y-3">
-              <div className="flex justify-between items-center">
-                <div>
-                  <p className="text-xs text-gray-500 mb-1">Date d'effet</p>
-                  <p className="text-sm font-bold text-gray-900">{startDate}</p>
-                </div>
-                <div className="w-8 h-[1px] bg-gray-300"></div>
-                <div className="text-right">
-                  <p className="text-xs text-gray-500 mb-1">Date de fin</p>
-                  <p className="text-sm font-bold text-gray-900">{endDate}</p>
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-app-border flex items-start gap-2 text-xs text-gray-600">
-                <CheckCircle2 className="w-4 h-4 text-primary shrink-0 mt-0.5" />
-                <span>
-                  En l'absence de résiliation à la date d'échéance, ce bail est automatiquement reconduit de 1 an chaque année.
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <h3 className="text-sm font-semibold text-gray-900 uppercase tracking-wider mb-4 flex items-center">
-              <ShieldCheck className="w-4 h-4 mr-2 text-primary" /> Conditions Financières
-            </h3>
-            <div className="space-y-3">
-              <div className="flex justify-between items-center">
-                <span className="text-sm text-gray-600">Loyer de base mensuel</span>
-                <span className="text-sm font-bold text-gray-900">{formatFCFA(rentAmount)}</span>
-              </div>
-              <div className="flex justify-between items-center">
-                <span className="text-sm text-gray-600">Charges forfaitaires</span>
-                <span className="text-sm font-bold text-gray-900">{formatFCFA(chargesAmount)}</span>
-              </div>
-              <div className="flex justify-between items-center pt-3 border-t border-app-border">
-                <span className="text-sm font-semibold text-gray-900">Total Mensuel</span>
-                <span className="text-lg font-bold text-primary">{formatFCFA(totalAmount)}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="mt-8 pt-6 border-t border-app-border">
-          <h3 className="text-sm font-semibold text-gray-900 mb-4">Mes documents annexes</h3>
-          {attachedDocuments.length > 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {attachedDocuments.map((doc) => (
-                <div 
-                  key={doc.id || doc.name}
-                  onClick={() => handleDownloadDoc(doc)}
-                  className="border border-app-border rounded-xl p-4 flex items-center justify-between hover:border-primary group transition-colors cursor-pointer bg-gray-50"
-                >
-                  <div className="flex items-center min-w-0 mr-3">
-                    <FileText className="w-5 h-5 text-primary group-hover:text-primary mr-3 shrink-0 transition-colors" />
-                    <div className="truncate">
-                      <p className="text-sm font-semibold text-gray-900 truncate" title={doc.name}>{doc.name}</p>
-                      <p className="text-xs text-gray-500 truncate">{doc.date || doc.source || "Document du locataire"}</p>
-                    </div>
-                  </div>
-                  <Download className="w-4 h-4 text-gray-400 group-hover:text-primary shrink-0 transition-colors" />
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="text-sm text-gray-500 italic py-2">Aucun document rattaché au locataire ou à ses baux.</p>
-          )}
-        </div>
-      </div>
 
       {/* -------------------------------------------------------------------------- */}
       {/* MODAL LOCATAIRE : TRANSMETTRE UN PRÉAVIS DE DÉPART */}

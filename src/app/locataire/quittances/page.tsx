@@ -57,13 +57,6 @@ function parsePeriodToDate(periodStr: string): Date | null {
   return null;
 }
 
-const defaultInitialPayments = [
-  { id: "P-1925", tenant: "Cora Richards", unit: "A-101", date: "05 Sept 2026", period: "Septembre 2026", amount: 165000, method: "Mobile Money", status: "VALIDÉ" },
-  { id: "P-1801", tenant: "Cora Richards", unit: "A-101", date: "03 Août 2026", period: "Août 2026", amount: 165000, method: "Virement Bancaire", status: "VALIDÉ" },
-  { id: "P-1927", tenant: "Bibi Shelton", unit: "A-102", date: "07 Sept 2026", period: "Septembre 2026", amount: 200000, method: "Espèces", status: "VALIDÉ" },
-  { id: "P-1926", tenant: "Alistair Dunlap", unit: "B-204", date: "06 Sept 2026", period: "Septembre 2026", amount: 220000, method: "Wave", status: "EN RETARD" },
-];
-
 export default function LocataireQuittancesPage() {
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [activeLease, setActiveLease] = useState<any>(null);
@@ -93,7 +86,7 @@ export default function LocataireQuittancesPage() {
       }
     }
 
-    const tenantName = user?.name || "Cora Richards";
+    const tenantName = user?.name || "";
     const normTenantName = tenantName.trim().toUpperCase();
 
     // 2. Read active and terminated leases from gestimmo_baux
@@ -104,13 +97,16 @@ export default function LocataireQuittancesPage() {
     let foundTerminatedLease = false;
 
     const storedBaux = localStorage.getItem("gestimmo_baux");
-    if (storedBaux) {
+    if (storedBaux && (user?.id || normTenantName)) {
       try {
         const baux: any[] = JSON.parse(storedBaux);
         baux.forEach((b) => {
           const bTenant = (b.tenant || "").trim().toUpperCase();
-          if (bTenant === normTenantName) {
-            if (b.status === "ACTIF") {
+          const matchesTenant =
+            (user?.id && b.tenantId && String(b.tenantId) === String(user.id)) ||
+            (normTenantName && bTenant === normTenantName);
+          if (matchesTenant) {
+            if (b.status === "ACTIF" || b.status === "EN PRÉAVIS" || b.status === "EN_PRÉAVIS") {
               activeLeaseFound = b;
               if (b.unit) activeUnits.push(b.unit.trim().toUpperCase());
             } else {
@@ -120,18 +116,14 @@ export default function LocataireQuittancesPage() {
             }
           }
         });
-        if (activeLeaseFound) setActiveLease(activeLeaseFound);
-        setHasTerminatedLease(foundTerminatedLease);
       } catch (e) {
         console.error(e);
       }
     }
+    setActiveLease(activeLeaseFound);
+    setHasTerminatedLease(foundTerminatedLease);
 
-    if (user?.unit && !activeUnits.includes(user.unit.trim().toUpperCase())) {
-      activeUnits.push(user.unit.trim().toUpperCase());
-    }
-
-    // 3. Load payments from gestimmo_paiements
+    // 3. Load payments from gestimmo_paiements (aucune donnée fictive par défaut)
     const storedPaiements = localStorage.getItem("gestimmo_paiements");
     let allPayments: any[] = [];
     if (storedPaiements) {
@@ -142,22 +134,21 @@ export default function LocataireQuittancesPage() {
       }
     }
 
-    if (allPayments.length === 0) {
-      allPayments = defaultInitialPayments;
-    }
-
-    // Filter payments for this tenant
+    // Filter payments strictly for this tenant
+    const leaseUnit = (activeLeaseFound?.unit || "").trim().toUpperCase();
     const filtered = allPayments.filter((p: any) => {
       const pTenant = (p.tenant || "").trim().toUpperCase();
       const pUnit = (p.unit || "").trim().toUpperCase();
-      const userUnit = (user?.unit || "").trim().toUpperCase();
-
-      return pTenant === normTenantName || (userUnit && userUnit !== "-" && pUnit === userUnit);
+      const matchesTenant =
+        (user?.id && p.tenantId && String(p.tenantId) === String(user.id)) ||
+        (normTenantName && pTenant === normTenantName);
+      const matchesActiveUnit = Boolean(leaseUnit && leaseUnit !== "-" && pUnit === leaseUnit);
+      return matchesTenant || matchesActiveUnit;
     });
 
     const activeList: any[] = [];
     const terminatedList: any[] = [];
-    const paymentsToProcess = filtered.length > 0 ? filtered : defaultInitialPayments.filter(p => p.tenant.trim().toUpperCase() === normTenantName);
+    const paymentsToProcess = filtered;
 
     const activeRent = activeLeaseFound ? Number(activeLeaseFound.rent || 0) : (user?.rent || 0);
     const activeCharges = activeLeaseFound ? Number(activeLeaseFound.charges || 0) : 0;
@@ -449,7 +440,9 @@ export default function LocataireQuittancesPage() {
                 <tr>
                   <td colSpan={5} className="px-6 py-12 text-center text-gray-500">
                     <FileCheck2 className="w-10 h-10 text-gray-300 mx-auto mb-2" />
-                    Aucune quittance du bail actif pour le moment.
+                    {activeLease
+                      ? "Aucune quittance du bail actif pour le moment."
+                      : "En attente de signature de bail — aucune quittance disponible tant que votre bail n'est pas actif."}
                   </td>
                 </tr>
               )}

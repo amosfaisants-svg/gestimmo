@@ -19,6 +19,7 @@ interface UploadedFile {
 
 export default function LocataireIncidentsPage() {
   const [currentUser, setCurrentUser] = useState<any>(null);
+  const [activeLease, setActiveLease] = useState<any>(null);
   const [incidentTitle, setIncidentTitle] = useState("");
   const [typeProblem, setTypeProblem] = useState("");
   const [description, setDescription] = useState("");
@@ -51,9 +52,29 @@ export default function LocataireIncidentsPage() {
       }
     }
 
-    const tenantName = user?.name || "Cora Richards";
+    const tenantName = user?.name || "";
+    const normName = tenantName.trim().toUpperCase();
+
+    // Vérifier si le locataire possède un bail actif
+    let foundLease: any = null;
+    const storedBaux = localStorage.getItem("gestimmo_baux");
+    if (storedBaux && (user?.id || normName)) {
+      try {
+        const baux: any[] = JSON.parse(storedBaux);
+        foundLease = baux.find((b) => {
+          const isActiveStatus =
+            b.status === "ACTIF" || b.status === "EN PRÉAVIS" || b.status === "EN_PRÉAVIS";
+          if (!isActiveStatus) return false;
+          const matchesId = Boolean(user?.id && b.tenantId && String(b.tenantId) === String(user.id));
+          const matchesName = Boolean(b.tenant && normName && b.tenant.trim().toUpperCase() === normName);
+          return matchesId || matchesName;
+        }) || null;
+      } catch (e) {}
+    }
+    setActiveLease(foundLease);
+
     const storedIncidents = localStorage.getItem("gestimmo_incidents");
-    if (storedIncidents) {
+    if (storedIncidents && (user?.id || normName)) {
       try {
         const parsed: any[] = JSON.parse(storedIncidents);
         const filtered = parsed.filter((inc) => {
@@ -63,7 +84,7 @@ export default function LocataireIncidentsPage() {
           const incTenantId = inc.tenantId || inc.tenant_id;
           const curId = user?.id;
           const incUnit = (inc.unit || "").trim().toLowerCase();
-          const curUnit = (user?.unit || "").trim().toLowerCase();
+          const curUnit = (foundLease?.unit || "").trim().toLowerCase();
 
           return (
             (curId && incTenantId && curId === incTenantId) ||
@@ -146,7 +167,7 @@ export default function LocataireIncidentsPage() {
 
     setIsSubmitting(true);
 
-    const tenantName = currentUser?.name || "Cora Richards";
+    const tenantName = currentUser?.name || "Locataire";
     const cleanTitle = incidentTitle.trim() || typeProblem;
 
     // Resolve tenant DB ID and Unit DB ID
@@ -214,9 +235,9 @@ export default function LocataireIncidentsPage() {
         id: assignedId,
         tenant: tenantName,
         tenantId: tenantDbId,
-        unit: currentUser?.unit || "A-101",
+        unit: activeLease?.unit || "",
         unitId: unitDbId,
-        property: currentUser?.property || "Résidence Les Flamboyants",
+        property: activeLease?.property || "",
         title: cleanTitle,
         type: cleanTitle,
         category: typeProblem,
@@ -340,6 +361,18 @@ export default function LocataireIncidentsPage() {
       )}
 
       {/* Formulaire de signalement */}
+      {!activeLease ? (
+        <div className="bg-white p-8 rounded-2xl border border-app-border shadow-sm text-center space-y-3">
+          <div className="w-14 h-14 rounded-2xl bg-amber-50 text-amber-600 border border-amber-200 flex items-center justify-center mx-auto">
+            <Clock className="w-7 h-7" />
+          </div>
+          <Badge variant="warning" dot>En attente de signature de bail</Badge>
+          <h2 className="text-lg font-bold text-gray-900">Aucun logement attribué pour le moment</h2>
+          <p className="text-sm text-gray-600 max-w-md mx-auto leading-relaxed">
+            Vous pourrez déclarer un incident technique dès que votre contrat de bail sera signé et activé par votre agence gestionnaire.
+          </p>
+        </div>
+      ) : (
       <div className="bg-white p-6 md:p-8 rounded-2xl border border-app-border shadow-sm">
         <form onSubmit={handleSubmit} className="space-y-6">
           <div>
@@ -495,6 +528,7 @@ export default function LocataireIncidentsPage() {
           </button>
         </form>
       </div>
+      )}
 
       {/* Liste des récents signalements */}
       {recentIncidents.length > 0 && (

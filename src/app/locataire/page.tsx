@@ -72,8 +72,9 @@ function parsePeriodToYearMonth(periodStr: string): { year: number; month: numbe
 export default function LocataireDashboard() {
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [activeLease, setActiveLease] = useState<any>(null);
-  const [nextRentDate, setNextRentDate] = useState<string>("10 Novembre 2026");
-  const [nextRentPeriod, setNextRentPeriod] = useState<string>("Novembre 2026");
+  const [isLeaseLoaded, setIsLeaseLoaded] = useState<boolean>(false);
+  const [nextRentDate, setNextRentDate] = useState<string>("");
+  const [nextRentPeriod, setNextRentPeriod] = useState<string>("");
   const [recentIncidents, setRecentIncidents] = useState<any[]>([]);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [confirmedOnlinePayment, setConfirmedOnlinePayment] = useState<any>(null);
@@ -134,99 +135,109 @@ export default function LocataireDashboard() {
         setIsPaymentModalOpen(false);
       }
 
-      const nameToMatch = user?.name || "Cora Richards";
+      const nameToMatch = user?.name || "";
       const normName = nameToMatch.trim().toUpperCase();
 
-      // Read active lease for tenant if available
+      // Read active lease for tenant strictly (aucune donnée aléatoire/fictive si aucun bail actif)
       let lease: any = null;
       const storedBaux = localStorage.getItem("gestimmo_baux");
-      if (storedBaux) {
+      if (storedBaux && (user?.id || normName)) {
         try {
           const rawBaux: any[] = JSON.parse(storedBaux);
           const baux = checkAndAutoRenewLeases(rawBaux);
-          const found = baux.find(
-            (b) => b.tenant && b.tenant.trim().toUpperCase() === normName && b.status === "ACTIF"
-          );
+          const found = baux.find((b) => {
+            const isActiveStatus =
+              b.status === "ACTIF" || b.status === "EN PRÉAVIS" || b.status === "EN_PRÉAVIS";
+            if (!isActiveStatus) return false;
+            const matchesId = Boolean(user?.id && b.tenantId && String(b.tenantId) === String(user.id));
+            const matchesName = Boolean(b.tenant && normName && b.tenant.trim().toUpperCase() === normName);
+            return matchesId || matchesName;
+          });
           if (found) {
             lease = found;
-            setActiveLease(found);
           }
         } catch (e) {
           console.error(e);
         }
       }
+      setActiveLease(lease);
+      setIsLeaseLoaded(true);
 
-
-    // Read paid payments to determine next unpaid month
+    // Read paid payments only if tenant has an active lease
     const storedPaiements = localStorage.getItem("gestimmo_paiements");
-    let payments: any[] = storedPaiements ? JSON.parse(storedPaiements) : [];
+    const payments: any[] = storedPaiements ? JSON.parse(storedPaiements) : [];
 
-    const userUnit = (user?.unit || lease?.unit || "").trim().toUpperCase();
+    if (lease) {
+      const leaseUnit = (lease.unit || "").trim().toUpperCase();
+      const tenantPaidPayments = payments.filter((p: any) => {
+        const pTenant = (p.tenant || "").trim().toUpperCase();
+        const pUnit = (p.unit || "").trim().toUpperCase();
+        const isPaid = p.status === "VALIDÉ" || p.status === "PAYÉ";
+        const matchesTenant =
+          (user?.id && p.tenantId && String(p.tenantId) === String(user.id)) ||
+          (normName && pTenant === normName);
+        const matchesUnit = Boolean(leaseUnit && leaseUnit !== "-" && pUnit === leaseUnit);
+        return isPaid && (matchesTenant || matchesUnit);
+      });
 
-    const tenantPaidPayments = payments.filter((p: any) => {
-      const pTenant = (p.tenant || "").trim().toUpperCase();
-      const pUnit = (p.unit || "").trim().toUpperCase();
-      const isPaid = p.status === "VALIDÉ" || p.status === "PAYÉ";
+      const now = new Date();
+      let nextY = now.getFullYear();
+      let nextM = now.getMonth() + 1;
 
-      return isPaid && (pTenant === normName || (userUnit && userUnit !== "-" && pUnit === userUnit));
-    });
-
-    let highestYear = 2026;
-    let highestMonth = 10; // Octobre 2026 as highest paid month if paid
-
-    if (tenantPaidPayments.length > 0) {
-      let maxY = 0;
-      let maxM = 0;
-      tenantPaidPayments.forEach((p) => {
-        const ym = parsePeriodToYearMonth(p.period);
-        if (ym) {
-          if (ym.year > maxY || (ym.year === maxY && ym.month > maxM)) {
-            maxY = ym.year;
-            maxM = ym.month;
+      if (tenantPaidPayments.length > 0) {
+        let maxY = 0;
+        let maxM = 0;
+        tenantPaidPayments.forEach((p) => {
+          const ym = parsePeriodToYearMonth(p.period);
+          if (ym) {
+            if (ym.year > maxY || (ym.year === maxY && ym.month > maxM)) {
+              maxY = ym.year;
+              maxM = ym.month;
+            }
+          }
+        });
+        if (maxY > 0 && maxM > 0) {
+          nextM = maxM + 1;
+          nextY = maxY;
+          if (nextM > 12) {
+            nextM = 1;
+            nextY += 1;
           }
         }
-      });
-      if (maxY > 0 && maxM > 0) {
-        highestYear = maxY;
-        highestMonth = maxM;
+      } else {
+        const parsedStart = lease?.start ? parsePeriodToYearMonth(lease.start) : null;
+        if (parsedStart) {
+          nextY = parsedStart.year;
+          nextM = parsedStart.month;
+        }
       }
+
+      const nextMonthName = MONTH_NAMES_FR[nextM - 1];
+      setNextRentDate(`10 ${nextMonthName} ${nextY}`);
+      setNextRentPeriod(`${nextMonthName} ${nextY}`);
+
+      // Calcul dynamique de l'état des arriérés / retards de loyer du locataire
+      const delay = calculateTenantDelay(user || { name: nameToMatch }, lease, payments);
+      setTenantDelay(delay);
     } else {
-      const parsedStart = lease?.start ? parsePeriodToYearMonth(lease.start) : null;
-      if (parsedStart) {
-        highestYear = parsedStart.year;
-        highestMonth = parsedStart.month;
-      }
+      setNextRentDate("");
+      setNextRentPeriod("");
+      setTenantDelay(null);
     }
-
-    // Next unpaid month is highest paid month + 1
-    let nextM = highestMonth + 1;
-    let nextY = highestYear;
-    if (nextM > 12) {
-      nextM = 1;
-      nextY += 1;
-    }
-
-    const nextMonthName = MONTH_NAMES_FR[nextM - 1];
-    setNextRentDate(`10 ${nextMonthName} ${nextY}`);
-    setNextRentPeriod(`${nextMonthName} ${nextY}`);
-
-    // Calcul dynamique de l'état des arriérés / retards de loyer du locataire
-    const delay = calculateTenantDelay(user || { name: nameToMatch }, lease, payments);
-    setTenantDelay(delay);
 
     // Read reported incidents for this tenant
     const storedIncidents = localStorage.getItem("gestimmo_incidents");
-    if (storedIncidents) {
+    if (storedIncidents && (user?.id || normName)) {
       try {
         const parsed: any[] = JSON.parse(storedIncidents);
         const filtered = parsed.filter((inc) => {
           if (!inc) return false;
           const incTenant = (inc.tenant || "").trim().toLowerCase();
-          const curName = (user?.name || "Cora Richards").trim().toLowerCase();
+          const curName = (user?.name || "").trim().toLowerCase();
           const incTenantId = inc.tenantId || inc.tenant_id;
           const curId = user?.id;
           const incUnit = (inc.unit || "").trim().toLowerCase();
-          const curUnit = (user?.unit || lease?.unit || "").trim().toLowerCase();
+          const curUnit = (lease?.unit || "").trim().toLowerCase();
 
           return (
             (curId && incTenantId && curId === incTenantId) ||
@@ -432,10 +443,11 @@ export default function LocataireDashboard() {
     }
   }, []);
 
-  const tenantName = currentUser?.name || "Cora Richards";
-  const propertyName = activeLease?.property || currentUser?.property || "Résidence Les Flamboyants";
-  const unitId = formatUnitDisplay(activeLease?.unit || currentUser?.unit || "A-101");
-  const rentAmount = activeLease?.rent || currentUser?.rent || 165000;
+  const hasActiveLease = Boolean(activeLease);
+  const tenantName = currentUser?.name || "Locataire";
+  const propertyName = activeLease?.property || "";
+  const unitId = activeLease?.unit ? formatUnitDisplay(activeLease.unit) : "";
+  const rentAmount = hasActiveLease ? Number(activeLease?.rent || 0) + Number(activeLease?.charges || 0) : 0;
 
   // Calcul des notifications locataire (mises à jour d'incidents, photos ajoutées, messages agence)
   const tenantNotifications = useMemo(() => {
@@ -682,8 +694,8 @@ export default function LocataireDashboard() {
         </div>
       )}
 
-      {/* Bannière d'alerte en cas de retard de loyer */}
-      {tenantDelay?.isOverdue && (
+      {/* Bannière d'alerte en cas de retard de loyer (uniquement si un bail actif existe) */}
+      {hasActiveLease && tenantDelay?.isOverdue && (
         <div className="bg-red-50 border-2 border-red-300 rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-red-950 shadow-sm animate-in fade-in duration-200">
           <div className="flex items-start sm:items-center gap-4">
             <div className="p-3 bg-red-100 rounded-2xl text-red-600 shrink-0">
@@ -718,75 +730,117 @@ export default function LocataireDashboard() {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         
-        {/* Main Payment Card */}
-        <div className={`lg:col-span-2 rounded-2xl p-8 text-white shadow-md relative overflow-hidden flex flex-col justify-between min-h-[240px] ${
-          tenantDelay?.isOverdue
-            ? "bg-gradient-to-br from-red-600 via-rose-700 to-red-900"
-            : "bg-gradient-to-br from-primary to-blue-800"
-        }`}>
-          <div className="absolute top-0 right-0 p-8 opacity-10">
-            <Wallet className="w-48 h-48 -mr-10 -mt-10" />
-          </div>
-          
-          <div className="relative z-10">
-            <div className="flex items-center gap-2 mb-2">
-              {tenantDelay?.isOverdue ? (
-                <Badge variant="alert" dot className="bg-white/20 text-white border-none backdrop-blur-sm font-bold">
-                  EN RETARD ({tenantDelay.unpaidMonths} MOIS)
-                </Badge>
-              ) : (
-                <Badge variant="success" className="bg-white/20 text-white border-none backdrop-blur-sm">À JOUR</Badge>
-              )}
+        {/* Main Payment Card or Pending Lease Signature Card */}
+        {!hasActiveLease ? (
+          <div className="lg:col-span-2 rounded-2xl p-8 bg-gradient-to-br from-amber-500 via-amber-600 to-orange-700 text-white shadow-md relative overflow-hidden flex flex-col justify-between min-h-[240px]">
+            <div className="absolute top-0 right-0 p-8 opacity-10">
+              <FileText className="w-48 h-48 -mr-10 -mt-10" />
             </div>
-            <h2 className="text-sm font-medium text-white/90 uppercase tracking-wider mt-4">
-              {tenantDelay?.isOverdue ? "Loyer impayé à régulariser" : "Prochain loyer à régler"}
-            </h2>
-            <div className="flex items-end gap-3 mt-1">
-              <span className="text-4xl sm:text-5xl font-bold">
-                {formatFCFA(tenantDelay?.isOverdue ? tenantDelay.unpaidAmount : rentAmount)}
-              </span>
-            </div>
-            <p className="text-sm text-white/90 mt-2">
-              {tenantDelay?.isOverdue
-                ? `Retard de ${tenantDelay.delayDays} jours • Périodes : ${tenantDelay.unpaidPeriods[0]} à ${tenantDelay.unpaidPeriods[tenantDelay.unpaidPeriods.length - 1]}`
-                : `Avant le ${nextRentDate}`}
-            </p>
-          </div>
 
-          <div className="relative z-10 mt-8 flex flex-col sm:flex-row gap-4">
-            {isOnlinePaymentEnabled ? (
-              <button
-                type="button"
-                onClick={() => setIsPaymentModalOpen(true)}
-                className="bg-white text-gray-900 px-6 py-3 rounded-xl font-bold shadow-md hover:bg-gray-50 active:scale-95 transition-all flex items-center justify-center cursor-pointer group"
-              >
-                <CreditCard className="w-5 h-5 mr-2 group-hover:scale-110 transition-transform text-primary" />
-                {tenantDelay?.isOverdue ? "Régulariser mon impayé en ligne (Wave / Orange / MTN / Moov)" : "Payer en ligne (Wave / Orange / MTN / Moov)"}
-              </button>
-            ) : (
-              <div className="bg-white/15 backdrop-blur-sm border border-white/25 text-white px-4 py-3 rounded-xl text-xs font-medium flex items-center gap-2.5 max-w-xl">
-                <CreditCard className="w-4 h-4 shrink-0 text-white/90" />
-                <span>
-                  Le paiement en ligne est actuellement désactivé par votre agence. Veuillez effectuer votre règlement directement auprès de l&apos;agence gestionnaire.
+            <div className="relative z-10 space-y-3">
+              <div className="flex items-center gap-2">
+                <Badge variant="warning" dot className="bg-white/20 text-white border-none backdrop-blur-sm font-bold">
+                  EN ATTENTE DE SIGNATURE DE BAIL
+                </Badge>
+              </div>
+              <h2 className="text-2xl sm:text-3xl font-bold mt-2">
+                {isLeaseLoaded ? "Votre dossier est en attente de signature de bail" : "Chargement de votre dossier..."}
+              </h2>
+              <p className="text-sm text-white/95 max-w-2xl leading-relaxed">
+                Aucun contrat de bail actif n&apos;est encore rattaché à votre compte. Dès que votre agence gestionnaire aura créé et activé votre bail, les informations de votre logement, le montant de votre loyer et vos quittances apparaîtront automatiquement ici.
+              </p>
+            </div>
+
+            <div className="relative z-10 mt-6 flex flex-wrap items-center gap-3">
+              <div className="bg-white/15 backdrop-blur-sm border border-white/25 text-white px-4 py-2.5 rounded-xl text-xs font-medium flex items-center gap-2">
+                <Clock className="w-4 h-4 shrink-0" />
+                <span>Statut du dossier : En attente de signature du contrat de bail</span>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className={`lg:col-span-2 rounded-2xl p-8 text-white shadow-md relative overflow-hidden flex flex-col justify-between min-h-[240px] ${
+            tenantDelay?.isOverdue
+              ? "bg-gradient-to-br from-red-600 via-rose-700 to-red-900"
+              : "bg-gradient-to-br from-primary to-blue-800"
+          }`}>
+            <div className="absolute top-0 right-0 p-8 opacity-10">
+              <Wallet className="w-48 h-48 -mr-10 -mt-10" />
+            </div>
+            
+            <div className="relative z-10">
+              <div className="flex items-center gap-2 mb-2">
+                {tenantDelay?.isOverdue ? (
+                  <Badge variant="alert" dot className="bg-white/20 text-white border-none backdrop-blur-sm font-bold">
+                    EN RETARD ({tenantDelay.unpaidMonths} MOIS)
+                  </Badge>
+                ) : (
+                  <Badge variant="success" className="bg-white/20 text-white border-none backdrop-blur-sm">À JOUR</Badge>
+                )}
+              </div>
+              <h2 className="text-sm font-medium text-white/90 uppercase tracking-wider mt-4">
+                {tenantDelay?.isOverdue ? "Loyer impayé à régulariser" : "Prochain loyer à régler"}
+              </h2>
+              <div className="flex items-end gap-3 mt-1">
+                <span className="text-4xl sm:text-5xl font-bold">
+                  {formatFCFA(tenantDelay?.isOverdue ? tenantDelay.unpaidAmount : rentAmount)}
                 </span>
               </div>
-            )}
+              <p className="text-sm text-white/90 mt-2">
+                {tenantDelay?.isOverdue
+                  ? `Retard de ${tenantDelay.delayDays} jours • Périodes : ${tenantDelay.unpaidPeriods[0]} à ${tenantDelay.unpaidPeriods[tenantDelay.unpaidPeriods.length - 1]}`
+                  : nextRentDate
+                  ? `Avant le ${nextRentDate}`
+                  : ""}
+              </p>
+            </div>
+
+            <div className="relative z-10 mt-8 flex flex-col sm:flex-row gap-4">
+              {isOnlinePaymentEnabled ? (
+                <button
+                  type="button"
+                  onClick={() => setIsPaymentModalOpen(true)}
+                  className="bg-white text-gray-900 px-6 py-3 rounded-xl font-bold shadow-md hover:bg-gray-50 active:scale-95 transition-all flex items-center justify-center cursor-pointer group"
+                >
+                  <CreditCard className="w-5 h-5 mr-2 group-hover:scale-110 transition-transform text-primary" />
+                  {tenantDelay?.isOverdue ? "Régulariser mon impayé en ligne (Wave / Orange / MTN / Moov)" : "Payer en ligne (Wave / Orange / MTN / Moov)"}
+                </button>
+              ) : (
+                <div className="bg-white/15 backdrop-blur-sm border border-white/25 text-white px-4 py-3 rounded-xl text-xs font-medium flex items-center gap-2.5 max-w-xl">
+                  <CreditCard className="w-4 h-4 shrink-0 text-white/90" />
+                  <span>
+                    Le paiement en ligne est actuellement désactivé par votre agence. Veuillez effectuer votre règlement directement auprès de l&apos;agence gestionnaire.
+                  </span>
+                </div>
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Info Logement */}
         <div className="bg-white p-6 rounded-2xl border border-app-border shadow-sm flex flex-col justify-between">
           <div>
             <h3 className="text-lg font-semibold text-gray-900 mb-4">Mon Logement</h3>
             <div className="space-y-4">
-              <div>
-                <p className="text-xs text-gray-500 mb-1">Résidence</p>
-                <p className="text-sm font-medium text-gray-900">{propertyName}</p>
-              </div>
-              <div>
-                <p className="text-xs text-gray-500 mb-1">Appartement</p>
-                <p className="text-sm font-medium text-gray-900">{unitId.toLowerCase().startsWith("studio") || unitId.toLowerCase().startsWith("appartement") || unitId.toLowerCase().startsWith("villa") || unitId.toLowerCase().startsWith("magasin") ? unitId : `Appartement ${unitId}`}</p>
-              </div>
+              {hasActiveLease ? (
+                <>
+                  <div>
+                    <p className="text-xs text-gray-500 mb-1">Résidence</p>
+                    <p className="text-sm font-medium text-gray-900">{propertyName}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-gray-500 mb-1">Appartement</p>
+                    <p className="text-sm font-medium text-gray-900">{unitId.toLowerCase().startsWith("studio") || unitId.toLowerCase().startsWith("appartement") || unitId.toLowerCase().startsWith("villa") || unitId.toLowerCase().startsWith("magasin") ? unitId : `Appartement ${unitId}`}</p>
+                  </div>
+                </>
+              ) : (
+                <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200/80 space-y-1.5">
+                  <Badge variant="warning" dot>En attente de bail</Badge>
+                  <p className="text-xs text-amber-900 leading-relaxed">
+                    Aucun logement attribué pour le moment. En attente de signature de votre contrat de bail.
+                  </p>
+                </div>
+              )}
               <div className="pt-4 border-t border-app-border">
                 <p className="text-xs text-gray-500 mb-1">Agence Gestionnaire</p>
                 <p className="text-sm font-bold text-gray-900">{companyInfo.name || "GESTIMMO"}</p>
@@ -813,7 +867,9 @@ export default function LocataireDashboard() {
           </div>
           <div>
             <h3 className="text-base font-bold text-gray-900">Mon contrat de bail</h3>
-            <p className="text-xs text-gray-500 mt-1">Consulter et télécharger le PDF</p>
+            <p className="text-xs text-gray-500 mt-1">
+              {hasActiveLease ? "Consulter et télécharger le PDF" : "En attente de signature de bail"}
+            </p>
           </div>
         </Link>
         
@@ -826,7 +882,9 @@ export default function LocataireDashboard() {
           </div>
           <div>
             <h3 className="text-base font-bold text-gray-900">Mes quittances</h3>
-            <p className="text-xs text-gray-500 mt-1">Historique de mes paiements</p>
+            <p className="text-xs text-gray-500 mt-1">
+              {hasActiveLease ? "Historique de mes paiements" : "Disponible après activation du bail"}
+            </p>
           </div>
         </Link>
 
@@ -839,12 +897,15 @@ export default function LocataireDashboard() {
           </div>
           <div>
             <h3 className="text-base font-bold text-gray-900">Signaler un incident</h3>
-            <p className="text-xs text-gray-500 mt-1">Fuite d'eau, problème électrique...</p>
+            <p className="text-xs text-gray-500 mt-1">
+              {hasActiveLease ? "Fuite d'eau, problème électrique..." : "Disponible après attribution du logement"}
+            </p>
           </div>
         </Link>
       </div>
 
-      {/* Suivi des incidents signalés */}
+      {/* Suivi des incidents signalés (uniquement si un bail actif existe ou s'il y a déjà des incidents) */}
+      {(hasActiveLease || recentIncidents.length > 0) && (
       <div className="bg-white p-6 rounded-2xl border border-app-border shadow-sm space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-app-border pb-4">
           <div className="flex items-center space-x-3">
@@ -968,6 +1029,7 @@ export default function LocataireDashboard() {
           </div>
         )}
       </div>
+      )}
 
       {/* Section Messages & Communications reçus de l'agence */}
       <div className="bg-white p-6 rounded-2xl border border-app-border shadow-sm space-y-4">
@@ -1074,27 +1136,29 @@ export default function LocataireDashboard() {
       />
 
       {/* Modal interactif de paiement en ligne Wave / Orange Money (GeniusPay) */}
-      <TenantPaymentModal
-        isOpen={Boolean(confirmedOnlinePayment) || (isOnlinePaymentEnabled && isPaymentModalOpen)}
-        onClose={() => {
-          setIsPaymentModalOpen(false);
-          setConfirmedOnlinePayment(null);
-        }}
-        tenantName={tenantName}
-        propertyName={propertyName}
-        unitId={unitId}
-        rentAmount={confirmedOnlinePayment?.amount || rentAmount}
-        period={confirmedOnlinePayment?.period || nextRentPeriod}
-        dueDate={nextRentDate}
-        activeLease={activeLease}
-        currentUser={currentUser}
-        initialCompletedPayment={confirmedOnlinePayment}
-        onPaymentSuccess={() => {
-          if (typeof window !== "undefined") {
-            window.dispatchEvent(new Event("gestimmo_paiements_updated"));
-          }
-        }}
-      />
+      {hasActiveLease && (
+        <TenantPaymentModal
+          isOpen={Boolean(confirmedOnlinePayment) || (isOnlinePaymentEnabled && isPaymentModalOpen)}
+          onClose={() => {
+            setIsPaymentModalOpen(false);
+            setConfirmedOnlinePayment(null);
+          }}
+          tenantName={tenantName}
+          propertyName={propertyName}
+          unitId={unitId}
+          rentAmount={confirmedOnlinePayment?.amount || rentAmount}
+          period={confirmedOnlinePayment?.period || nextRentPeriod}
+          dueDate={nextRentDate}
+          activeLease={activeLease}
+          currentUser={currentUser}
+          initialCompletedPayment={confirmedOnlinePayment}
+          onPaymentSuccess={() => {
+            if (typeof window !== "undefined") {
+              window.dispatchEvent(new Event("gestimmo_paiements_updated"));
+            }
+          }}
+        />
+      )}
 
     </div>
   );
