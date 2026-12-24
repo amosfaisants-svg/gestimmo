@@ -886,6 +886,17 @@ export const loadAllDataFromDatabase = async (forceRefresh = false): Promise<Ful
         computedStatus = localMatch.status;
       }
 
+      const vaultAccountStatus = getStoredVaultCredential(t.id, 'accountStatus');
+      const hasClosedNoticeForTenant = rawNotices.some(
+        (n) => n.tenant_id === t.id && (n.status === "CLÔTURÉ" || n.status === "DÉMÉNAGÉ")
+      );
+      const resolvedTenantAccountStatus =
+        localMatch?.accountStatus === "Inactif" ||
+        vaultAccountStatus === "Inactif" ||
+        (!activeLease && hasClosedNoticeForTenant)
+          ? "Inactif"
+          : (localMatch?.accountStatus || "Actif");
+
       return {
         id: t.id,
         companyId: t.company_id || activeCompanyId,
@@ -905,7 +916,7 @@ export const loadAllDataFromDatabase = async (forceRefresh = false): Promise<Ful
         rent: activeLease ? (Number(activeLease.rent_amount) || 0) : (localMatch?.rent || 0),
         login: finalLogin,
         password: finalPass,
-        accountStatus: localMatch?.accountStatus || "Actif",
+        accountStatus: resolvedTenantAccountStatus,
         onlinePaymentEnabled: localMatch?.onlinePaymentEnabled !== undefined ? localMatch.onlinePaymentEnabled : undefined,
         dateAdded: localMatch?.dateAdded || "01 Janv 2026",
       };

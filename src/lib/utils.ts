@@ -476,12 +476,20 @@ export const isUnitOccupied = (unit: any, allLeases: any[] = []): boolean => {
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, ""); // "occupé" -> "occupe"
 
+  const isExplicitlyVacant =
+    rawStatus.includes("non occup") ||
+    rawStatus.includes("inoccup") ||
+    rawStatus === "vacant" ||
+    rawStatus === "libre" ||
+    rawStatus === "disponible";
+
   if (
-    rawStatus.includes("occup") || // "occupé", "occupe", "occupied", "occupée", "occupes"
-    rawStatus === "loue" ||
-    rawStatus === "loué" ||
-    rawStatus.includes("loue") ||
-    rawStatus === "indisponible"
+    !isExplicitlyVacant &&
+    (rawStatus.includes("occup") || // "occupé", "occupe", "occupied", "occupée", "occupes"
+      rawStatus === "loue" ||
+      rawStatus === "loué" ||
+      rawStatus.includes("loue") ||
+      rawStatus === "indisponible")
   ) {
     return true;
   }

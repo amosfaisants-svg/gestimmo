@@ -3,13 +3,14 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Badge } from "@/components/ui/Badge";
-import { ArrowLeft, FileText, Calendar, Download, Printer, UserMinus, ShieldCheck, X, MapPin, IdCard, PenLine, CheckCircle2, Save, Trash2, Upload, Eye, FileCheck } from "lucide-react";
+import { ArrowLeft, FileText, Calendar, Download, Printer, UserMinus, ShieldCheck, X, MapPin, IdCard, PenLine, CheckCircle2, Save, Trash2, Upload, Eye, FileCheck, Truck, Loader2, Home, Key } from "lucide-react";
 import Link from "next/link";
 import { getPdfTemplate, getGenericTemplate, getOrGenerateContratTemplate } from "@/lib/storage";
 import PdfContractEditor from "@/components/ui/PdfContractEditor";
 import { checkAndAutoRenewLeases } from "@/lib/leaseRenewal";
-import { formatUnitDisplay, getLeaseDisplayCode, isUnitOccupied } from "@/lib/utils";
-import { updateLease } from "@/lib/dataService";
+import { formatUnitDisplay, getLeaseDisplayCode, isUnitOccupied, isUUID } from "@/lib/utils";
+import { updateLease, updateUnit, createLeaseNotice, invalidateDatabaseCache } from "@/lib/dataService";
+import { saveStoredVaultCredential } from "@/lib/authSession";
 
 const formatFCFA = (amount: number | string) => {
   if (typeof amount === "string") return amount;
@@ -150,6 +151,16 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
   // Modal states
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [isMoveOutModalOpen, setIsMoveOutModalOpen] = useState(false);
+  const [moveOutDate, setMoveOutDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [moveOutNote, setMoveOutNote] = useState("Déménagement du locataire");
+  const [isProcessingMoveOut, setIsProcessingMoveOut] = useState(false);
+  const [moveOutSuccessBanner, setMoveOutSuccessBanner] = useState<{
+    unitHref: string;
+    unitLabel: string;
+    tenantName: string;
+    exitDate: string;
+  } | null>(null);
   const [allTenants, setAllTenants] = useState<any[]>([]);
   const [allBiens, setAllBiens] = useState<any[]>([]);
   const [allUnits, setAllUnits] = useState<any[]>([]);
@@ -726,7 +737,7 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
     e.target.value = '';
   };
 
-  const handleResilier = () => {
+  const handleResilier = async () => {
     if (window.confirm("Êtes-vous sûr de vouloir résilier ce bail ? L'historique sera conservé.")) {
       const today = new Date().toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' });
       const updatedLease = {
@@ -743,6 +754,215 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
         const updatedAll = all.map((l: any) => l.id === lease.id ? updatedLease : l);
         localStorage.setItem("gestimmo_baux", JSON.stringify(updatedAll));
       }
+
+      try {
+        if (isUUID(lease.id)) {
+          await updateLease(lease.id, { status: "RÉSILIÉ" });
+          invalidateDatabaseCache();
+        }
+      } catch (e) {
+        console.error("Supabase updateLease error:", e);
+      }
+    }
+  };
+
+  const handleConfirmMoveOut = async () => {
+    if (!lease || isProcessingMoveOut) return;
+    setIsProcessingMoveOut(true);
+
+    try {
+      const exitIso = moveOutDate || new Date().toISOString().slice(0, 10);
+      const exitDateObj = new Date(`${exitIso}T12:00:00`);
+      const formattedExitDate = isNaN(exitDateObj.getTime())
+        ? new Date().toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric" })
+        : exitDateObj.toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric" });
+      const cleanNote = moveOutNote.trim() || "Déménagement du locataire";
+
+      // 1. Résilier automatiquement le contrat de bail (local + Supabase)
+      const updatedLease = {
+        ...lease,
+        status: "RÉSILIÉ",
+        terminatedAt: formattedExitDate,
+        end: formattedExitDate,
+        endDate: exitIso,
+        originalEnd: lease.originalEnd || lease.end,
+        moveOutReason: cleanNote,
+      };
+      setLease(updatedLease);
+
+      const storedBaux = localStorage.getItem("gestimmo_baux");
+      if (storedBaux) {
+        try {
+          const allBaux = JSON.parse(storedBaux);
+          const updatedBaux = allBaux.map((l: any) =>
+            l.id === lease.id || (l.code && lease.code && l.code === lease.code) ? updatedLease : l
+          );
+          localStorage.setItem("gestimmo_baux", JSON.stringify(updatedBaux));
+        } catch (e) {
+          console.error(e);
+        }
+      }
+
+      if (isUUID(lease.id)) {
+        await updateLease(lease.id, {
+          status: "RÉSILIÉ",
+          end_date: exitIso,
+        });
+      }
+
+      // 2. Libérer immédiatement l'appartement (statut Vacant / disponible à la location)
+      let resolvedUnitId: string = lease.unitId || "";
+      const normLeaseUnit = String(lease.unit || "").trim().toLowerCase();
+      const normLeaseProp = String(lease.property || "").trim().toLowerCase();
+
+      const storedUnits = localStorage.getItem("gestimmo_logements");
+      if (storedUnits) {
+        try {
+          const unitsArr: any[] = JSON.parse(storedUnits);
+          const updatedUnits = unitsArr.map((u: any) => {
+            const matchesId = Boolean(lease.unitId && u.id === lease.unitId);
+            const matchesLabel =
+              normLeaseUnit &&
+              (String(u.id || "").trim().toLowerCase() === normLeaseUnit ||
+                String(u.unit || "").trim().toLowerCase() === normLeaseUnit ||
+                String(u.name || "").trim().toLowerCase() === normLeaseUnit ||
+                String(u.unit_number || "").trim().toLowerCase() === normLeaseUnit) &&
+              (!normLeaseProp || !u.property || String(u.property).trim().toLowerCase() === normLeaseProp);
+
+            if (matchesId || matchesLabel) {
+              if (!resolvedUnitId && u.id) resolvedUnitId = u.id;
+              return {
+                ...u,
+                status: "Vacant",
+                tenant: "-",
+                tenantId: "",
+                leaseId: "",
+                isOccupied: false,
+                is_occupied: false,
+              };
+            }
+            return u;
+          });
+          localStorage.setItem("gestimmo_logements", JSON.stringify(updatedUnits));
+          setAllUnits(updatedUnits);
+        } catch (e) {
+          console.error(e);
+        }
+      }
+
+      if (isUUID(resolvedUnitId)) {
+        await updateUnit(resolvedUnitId, { status: "VACANT" });
+      }
+
+      // 3. Désactiver le compte du locataire (local + vault)
+      let resolvedTenantId: string = lease.tenantId || "";
+      const normTenantName = String(lease.tenant || "").trim().toLowerCase();
+
+      const storedTenants = localStorage.getItem("gestimmo_locataires");
+      if (storedTenants) {
+        try {
+          const tenantsArr: any[] = JSON.parse(storedTenants);
+          const updatedTenants = tenantsArr.map((t: any) => {
+            const matchesId = Boolean(lease.tenantId && t.id === lease.tenantId);
+            const matchesName = Boolean(
+              normTenantName &&
+                (String(t.name || t.full_name || "").trim().toLowerCase() === normTenantName)
+            );
+            if (matchesId || matchesName) {
+              if (!resolvedTenantId && t.id) resolvedTenantId = t.id;
+              return {
+                ...t,
+                accountStatus: "Inactif",
+                status: "INACTIF",
+                unit: "-",
+                property: "-",
+                rent: 0,
+                movedOutAt: formattedExitDate,
+              };
+            }
+            return t;
+          });
+          localStorage.setItem("gestimmo_locataires", JSON.stringify(updatedTenants));
+          setAllTenants(updatedTenants);
+        } catch (e) {
+          console.error(e);
+        }
+      }
+
+      if (lease.tenant) {
+        saveStoredVaultCredential("locataire", lease.tenant, { accountStatus: "Inactif" });
+      }
+      if (resolvedTenantId) {
+        saveStoredVaultCredential(resolvedTenantId, "accountStatus", "Inactif");
+      }
+
+      // 4. Enregistrer dans l'historique d'occupation de l'appartement (local + Supabase lease_notices)
+      const occupancyRecord = {
+        id: `OCC-${Date.now()}`,
+        unitId: resolvedUnitId || lease.unitId || lease.unit,
+        unitLabel: formatUnitDisplay(lease.unit),
+        property: lease.property || "",
+        leaseId: lease.id,
+        tenantId: resolvedTenantId || lease.tenantId || "",
+        tenant: lease.tenant || "Locataire",
+        entryDate: lease.start || "",
+        exitDate: formattedExitDate,
+        exitDateIso: exitIso,
+        type: "Déménagement",
+        note: `${cleanNote}${lease.start ? ` (Entré le ${lease.start})` : ""} — Compte locataire désactivé`,
+        createdAt: new Date().toISOString(),
+      };
+
+      try {
+        const rawOcc = localStorage.getItem("gestimmo_unit_occupancy_history");
+        const existingOcc: any[] = rawOcc ? JSON.parse(rawOcc) : [];
+        const filteredOcc = Array.isArray(existingOcc)
+          ? existingOcc.filter((item: any) => item.leaseId !== lease.id)
+          : [];
+        localStorage.setItem("gestimmo_unit_occupancy_history", JSON.stringify([occupancyRecord, ...filteredOcc]));
+      } catch (e) {
+        console.error(e);
+      }
+
+      try {
+        await createLeaseNotice({
+          lease_id: isUUID(lease.id) ? lease.id : null,
+          tenant_id: isUUID(resolvedTenantId) ? resolvedTenantId : null,
+          unit_id: isUUID(resolvedUnitId) ? resolvedUnitId : null,
+          initiative: "LOCATAIRE",
+          notification_date: exitIso,
+          effective_exit_date: exitIso,
+          notice_months: 0,
+          reason: cleanNote,
+          status: "CLÔTURÉ",
+          deposit_refunded: 0,
+          repairs_deducted: 0,
+        });
+      } catch (e) {
+        console.warn("Supabase createLeaseNotice (déménagement) warning:", e);
+      }
+
+      // 5. Invalider le cache et notifier toute l'application
+      invalidateDatabaseCache();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("storage"));
+        window.dispatchEvent(new Event("gestimmo_baux_updated"));
+        window.dispatchEvent(new Event("gestimmo_logements_updated"));
+        window.dispatchEvent(new Event("gestimmo_locataires_updated"));
+      }
+
+      setIsMoveOutModalOpen(false);
+      setMoveOutSuccessBanner({
+        unitHref: `/app/logements/${encodeURIComponent(resolvedUnitId || lease.unit)}`,
+        unitLabel: formatUnitDisplay(lease.unit),
+        tenantName: lease.tenant || "Locataire",
+        exitDate: formattedExitDate,
+      });
+    } catch (err) {
+      console.error("Erreur lors du déménagement:", err);
+      alert("Une erreur est survenue lors du traitement du déménagement.");
+    } finally {
+      setIsProcessingMoveOut(false);
     }
   };
 
@@ -768,7 +988,7 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
                 Locataire: <Link href={`/app/locataires/${lease.tenantId}`} className="ml-1 font-medium hover:text-primary hover:underline">{lease.tenant}</Link>
               </span>
               <span className="flex items-center">
-                Appartement: <Link href={`/app/logements/${lease.unit}`} className="ml-1 font-medium hover:text-primary hover:underline">{formatUnitDisplay(lease.unit)}</Link>
+                Appartement: <Link href={`/app/logements/${encodeURIComponent(lease.unitId || lease.unit)}`} className="ml-1 font-medium hover:text-primary hover:underline">{formatUnitDisplay(lease.unit)}</Link>
               </span>
             </div>
           </div>
@@ -793,10 +1013,24 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
           <button onClick={openContractModal} className="bg-white border border-app-border text-gray-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors flex items-center shadow-sm">
             <Download className="h-4 w-4 mr-2" /> PDF
           </button>
-          {lease.status === "ACTIF" && (
-            <button onClick={handleResilier} className="bg-white border border-red-200 text-red-600 px-4 py-2 rounded-lg text-sm font-medium hover:bg-red-50 transition-colors flex items-center">
-              <UserMinus className="h-4 w-4 mr-2" /> Résilier
-            </button>
+          {(lease.status === "ACTIF" || lease.status === "EN PRÉAVIS" || lease.status === "EN_PRÉAVIS") && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoveOutDate(new Date().toISOString().slice(0, 10));
+                  setMoveOutNote("Déménagement du locataire");
+                  setIsMoveOutModalOpen(true);
+                }}
+                className="bg-amber-50 border border-amber-300 text-amber-800 px-4 py-2 rounded-lg text-sm font-medium hover:bg-amber-100 transition-colors flex items-center shadow-sm cursor-pointer"
+                title="Résilier le bail, libérer l'appartement, désactiver le compte locataire et archiver dans l'historique d'occupation"
+              >
+                <Truck className="h-4 w-4 mr-2" /> Déménager
+              </button>
+              <button onClick={handleResilier} className="bg-white border border-red-200 text-red-600 px-4 py-2 rounded-lg text-sm font-medium hover:bg-red-50 transition-colors flex items-center">
+                <UserMinus className="h-4 w-4 mr-2" /> Résilier
+              </button>
+            </>
           )}
           <button 
             onClick={() => setIsDeleteModalOpen(true)} 
@@ -806,6 +1040,39 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
           </button>
         </div>
       </div>
+
+      {/* Bannière de confirmation après déménagement */}
+      {moveOutSuccessBanner && (
+        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="p-2.5 bg-emerald-100 text-emerald-700 rounded-xl shrink-0">
+              <CheckCircle2 className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="text-sm font-bold text-emerald-950">
+                Déménagement enregistré le {moveOutSuccessBanner.exitDate}
+              </h3>
+              <p className="text-xs text-emerald-800 leading-relaxed">
+                Le bail est résilié, l&apos;appartement <strong>{moveOutSuccessBanner.unitLabel}</strong> est immédiatement disponible à la location, le compte de <strong>{moveOutSuccessBanner.tenantName}</strong> a été désactivé et archivé dans l&apos;historique d&apos;occupation.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Link
+              href={moveOutSuccessBanner.unitHref}
+              className="bg-white border border-emerald-300 text-emerald-800 px-3.5 py-2 rounded-lg text-xs font-semibold hover:bg-emerald-100 transition-colors flex items-center gap-1.5"
+            >
+              <Home className="w-3.5 h-3.5" /> Voir l&apos;appartement
+            </Link>
+            <Link
+              href="/app/baux"
+              className="bg-primary text-white px-3.5 py-2 rounded-lg text-xs font-semibold hover:bg-primary/90 transition-colors flex items-center gap-1.5 shadow-sm"
+            >
+              <Key className="w-3.5 h-3.5" /> Relouer
+            </Link>
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         {/* Left Column */}
@@ -1595,6 +1862,100 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
                 <Printer className="w-4 h-4 mr-2" />
                 Imprimer
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Confirmation de Déménagement */}
+      {isMoveOutModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/50 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl w-full max-w-lg shadow-xl overflow-hidden flex flex-col border border-app-border">
+            <div className="p-6 border-b border-app-border flex items-center justify-between bg-amber-50/60">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-amber-100 text-amber-700 rounded-xl shrink-0">
+                  <Truck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-gray-900">Confirmer le déménagement</h3>
+                  <p className="text-xs text-gray-500">
+                    {lease.tenant} • {formatUnitDisplay(lease.unit)} ({lease.property})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsMoveOutModalOpen(false)}
+                disabled={isProcessingMoveOut}
+                className="p-1.5 text-gray-400 hover:text-gray-700 rounded-lg hover:bg-gray-100 transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5">
+              <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 space-y-2 text-xs text-amber-950">
+                <p className="font-semibold text-amber-900">Cette action va automatiquement :</p>
+                <ul className="space-y-1.5 list-disc pl-4 text-amber-900/90">
+                  <li>Résilier le contrat de bail <strong>{getLeaseDisplayCode(lease)}</strong>.</li>
+                  <li>Libérer immédiatement l&apos;appartement <strong>{formatUnitDisplay(lease.unit)}</strong> (statut <strong>Vacant</strong>) pour qu&apos;il puisse être reloué.</li>
+                  <li>Désactiver le compte d&apos;accès du locataire <strong>{lease.tenant}</strong>.</li>
+                  <li>Archiver ce séjour dans l&apos;<strong>historique d&apos;occupation</strong> de l&apos;appartement.</li>
+                </ul>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+                    Date effective de déménagement
+                  </label>
+                  <input
+                    type="date"
+                    value={moveOutDate}
+                    onChange={(e) => setMoveOutDate(e.target.value)}
+                    className="w-full px-3 py-2 border border-app-border rounded-lg text-sm text-gray-900 outline-none focus:ring-2 focus:ring-primary/20"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+                    Motif / Note d&apos;historique
+                  </label>
+                  <input
+                    type="text"
+                    value={moveOutNote}
+                    onChange={(e) => setMoveOutNote(e.target.value)}
+                    placeholder="Ex: Déménagement du locataire"
+                    className="w-full px-3 py-2 border border-app-border rounded-lg text-sm text-gray-900 outline-none focus:ring-2 focus:ring-primary/20"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-3 pt-2 border-t border-app-border">
+                <button
+                  type="button"
+                  onClick={() => setIsMoveOutModalOpen(false)}
+                  disabled={isProcessingMoveOut}
+                  className="bg-white border border-app-border text-gray-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors disabled:opacity-50"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmMoveOut}
+                  disabled={isProcessingMoveOut}
+                  className="bg-primary text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-primary/90 transition-colors shadow-sm flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+                >
+                  {isProcessingMoveOut ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" /> Traitement...
+                    </>
+                  ) : (
+                    <>
+                      <Truck className="w-4 h-4" /> Confirmer le déménagement
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
           </div>
         </div>

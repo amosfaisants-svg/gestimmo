@@ -46,83 +46,159 @@ export default function UnitDetailsPage({ params }: { params: { id: string } }) 
   const [editImage, setEditImage] = useState("");
 
   useEffect(() => {
-    const stored = localStorage.getItem("gestimmo_logements");
-    const all = stored ? JSON.parse(stored) : defaultUnits;
-    const found = all.find((u: any) => u.id && u.id.trim().toUpperCase() === params.id.trim().toUpperCase());
-    
-    let currentUnitStatus = found ? found.status : "NON OCCUPÉ";
+    const loadUnitData = async () => {
+      await loadAllDataFromDatabase();
 
-    const storedBaux = localStorage.getItem("gestimmo_baux");
-    const allBaux = storedBaux ? JSON.parse(storedBaux) : [];
-    const unitBaux = allBaux.filter((b: any) => b.unit && b.unit.trim().toUpperCase() === params.id.trim().toUpperCase());
-    
-    const historyData = unitBaux.map((b: any, index: number) => ({
-      id: b.id,
-      type: b.status === "ACTIF" ? "Entrée" : "Sortie",
-      tenant: b.tenant,
-      date: b.status === "ACTIF" ? b.start : (b.end || b.start),
-      note: b.status === "ACTIF" ? "Bail en cours" : "Fin de bail",
-      tenantId: b.tenantId
-    }));
-    setHistory(historyData);
+      const decodedParam = decodeURIComponent(params.id || "").trim();
+      const normParam = decodedParam.toUpperCase();
 
-    const active = unitBaux.find((b: any) => b.status === "ACTIF" || b.status === "Actif" || b.status === "actif");
-
-    const storedTenants = localStorage.getItem("gestimmo_locataires");
-    const allTenants = storedTenants ? JSON.parse(storedTenants) : [];
-
-    const storedPaiements = localStorage.getItem("gestimmo_paiements");
-    const allPaiements = storedPaiements ? JSON.parse(storedPaiements) : [];
-
-    // Search tenant by lease, unitId, or payment
-    let foundTenant = null;
-    if (active) {
-      foundTenant = allTenants.find((t: any) => t.id === active.tenantId || (t.name && active.tenant && t.name.trim().toUpperCase() === active.tenant.trim().toUpperCase()));
-    }
-    if (!foundTenant) {
-      foundTenant = allTenants.find((t: any) => t.unit && t.unit.trim().toUpperCase() === params.id.trim().toUpperCase());
-    }
-    if (!foundTenant && found && found.tenant && found.tenant !== "-" && found.tenant !== "—") {
-      foundTenant = allTenants.find((t: any) => t.name && t.name.trim().toUpperCase() === found.tenant.trim().toUpperCase());
-    }
-    if (!foundTenant) {
-      const pMatch = allPaiements.find((p: any) => p.unit && p.unit.trim().toUpperCase() === params.id.trim().toUpperCase() && p.tenant);
-      if (pMatch) {
-        foundTenant = { name: pMatch.tenant, phone: "Non renseigné", email: "Non renseigné", id: "T-PAY" };
-      }
-    }
-
-    const tenantName = foundTenant?.name || active?.tenant || (found?.tenant && found.tenant !== "-" && found.tenant !== "—" ? found.tenant : null);
-
-    if (tenantName) {
-      currentUnitStatus = "OCCUPÉ";
-      if (active) setActiveLease(active);
-      setTenant(foundTenant || { name: tenantName, phone: "Non renseigné", email: "Non renseigné", id: active?.tenantId || "T-GEN" });
-
-      if (found && (found.status !== "OCCUPÉ" || found.tenant !== tenantName)) {
-        const updatedAll = all.map((u: any) => u.id === found.id ? { ...u, status: "OCCUPÉ", tenant: tenantName } : u);
-        localStorage.setItem("gestimmo_logements", JSON.stringify(updatedAll));
-      }
-    } else {
-      currentUnitStatus = "NON OCCUPÉ";
-    }
-
-    if (found) {
-      setUnit({ ...found, status: currentUnitStatus, tenant: tenantName || found.tenant });
-    } else {
-      setUnit({
-        id: params.id,
-        property: "Résidence Les Flamboyants",
-        propertyId: "B-001",
-        type: "3 Pièces",
-        floor: "RDC",
-        rent: 150000,
-        charges: 15000,
-        status: currentUnitStatus,
-        tenant: tenantName || "-",
-        description: `Logement ${params.id}`
+      const stored = localStorage.getItem("gestimmo_logements");
+      const all = stored ? JSON.parse(stored) : defaultUnits;
+      const found = all.find((u: any) => {
+        const uId = String(u.id || "").trim().toUpperCase();
+        const uLabel = String(u.unit || "").trim().toUpperCase();
+        const uNum = String(u.unit_number || "").trim().toUpperCase();
+        return uId === normParam || uLabel === normParam || uNum === normParam;
       });
-    }
+
+      const matchIdentifiers = new Set<string>([normParam]);
+      if (found?.id) matchIdentifiers.add(String(found.id).trim().toUpperCase());
+      if (found?.unit) matchIdentifiers.add(String(found.unit).trim().toUpperCase());
+      if (found?.unit_number) matchIdentifiers.add(String(found.unit_number).trim().toUpperCase());
+
+      const matchesThisUnit = (candidateUnitId?: string | null, candidateUnitLabel?: string | null) => {
+        const cId = String(candidateUnitId || "").trim().toUpperCase();
+        const cLabel = String(candidateUnitLabel || "").trim().toUpperCase();
+        return (cId && matchIdentifiers.has(cId)) || (cLabel && matchIdentifiers.has(cLabel));
+      };
+
+      const storedBaux = localStorage.getItem("gestimmo_baux");
+      const allBaux: any[] = storedBaux ? JSON.parse(storedBaux) : [];
+      const unitBaux = allBaux.filter((b: any) => matchesThisUnit(b.unitId, b.unit));
+
+      // Charger l'historique explicite d'occupation (déménagements enregistrés)
+      let explicitOccupancyHistory: any[] = [];
+      try {
+        const rawOcc = localStorage.getItem("gestimmo_unit_occupancy_history");
+        if (rawOcc) {
+          const parsedOcc = JSON.parse(rawOcc);
+          if (Array.isArray(parsedOcc)) {
+            explicitOccupancyHistory = parsedOcc.filter((h: any) => matchesThisUnit(h.unitId, h.unitLabel));
+          }
+        }
+      } catch {}
+
+      // Construire l'historique d'occupation consolidé (sans doublons)
+      const historyMap = new Map<string, any>();
+
+      explicitOccupancyHistory.forEach((h: any) => {
+        const key = h.leaseId ? `moveout-${h.leaseId}` : h.id;
+        historyMap.set(key, {
+          id: h.id || key,
+          type: h.type || "Déménagement",
+          tenant: h.tenant || "Ancien locataire",
+          date: h.exitDate || h.date || "-",
+          note:
+            h.note ||
+            (h.entryDate ? `Entré le ${h.entryDate} • Déménagement` : "Déménagement (compte désactivé)"),
+          tenantId: h.tenantId,
+        });
+      });
+
+      unitBaux.forEach((b: any) => {
+        const isActiveStatus = b.status === "ACTIF" || b.status === "Actif" || b.status === "EN PRÉAVIS" || b.status === "EN_PRÉAVIS";
+        if (isActiveStatus) {
+          historyMap.set(`active-${b.id}`, {
+            id: `active-${b.id}`,
+            type: "Entrée",
+            tenant: b.tenant,
+            date: b.start || "-",
+            note: b.status === "ACTIF" || b.status === "Actif" ? "Bail en cours" : "Bail en préavis",
+            tenantId: b.tenantId,
+          });
+        } else if (!historyMap.has(`moveout-${b.id}`)) {
+          historyMap.set(`ended-${b.id}`, {
+            id: `ended-${b.id}`,
+            type: b.moveOutReason ? "Déménagement" : "Sortie",
+            tenant: b.tenant,
+            date: b.terminatedAt || b.end || b.start || "-",
+            note: b.moveOutReason
+              ? `${b.moveOutReason}${b.start ? ` (entré le ${b.start})` : ""}`
+              : `Bail résilié${b.start ? ` (entré le ${b.start})` : ""}`,
+            tenantId: b.tenantId,
+          });
+        }
+      });
+
+      setHistory(Array.from(historyMap.values()));
+
+      const active = unitBaux.find(
+        (b: any) => b.status === "ACTIF" || b.status === "Actif" || b.status === "actif" || b.status === "EN PRÉAVIS" || b.status === "EN_PRÉAVIS"
+      );
+
+      const storedTenants = localStorage.getItem("gestimmo_locataires");
+      const allTenants: any[] = storedTenants ? JSON.parse(storedTenants) : [];
+
+      let foundTenant: any = null;
+      if (active) {
+        foundTenant = allTenants.find(
+          (t: any) =>
+            (active.tenantId && t.id === active.tenantId) ||
+            (t.name && active.tenant && t.name.trim().toUpperCase() === active.tenant.trim().toUpperCase())
+        );
+      }
+
+      if (active) {
+        const activeTenantName = foundTenant?.name || active.tenant;
+        setActiveLease(active);
+        setTenant(
+          foundTenant || {
+            name: activeTenantName,
+            phone: "Non renseigné",
+            email: "Non renseigné",
+            id: active.tenantId || "T-GEN",
+          }
+        );
+        if (found) {
+          setUnit({ ...found, status: "OCCUPÉ", tenant: activeTenantName });
+        } else {
+          setUnit({
+            id: decodedParam,
+            property: active.property || "-",
+            propertyId: active.propertyId || "",
+            type: "Appartement",
+            floor: "-",
+            rent: active.rent || 0,
+            charges: active.charges || 0,
+            status: "OCCUPÉ",
+            tenant: activeTenantName,
+            description: `Logement ${decodedParam}`,
+          });
+        }
+      } else {
+        // Aucun bail actif => appartement LIBRE / disponible immédiatement à la location
+        setActiveLease(null);
+        setTenant(null);
+        if (found) {
+          setUnit({ ...found, status: "NON OCCUPÉ", tenant: "-" });
+        } else {
+          setUnit({
+            id: decodedParam,
+            property: "-",
+            propertyId: "",
+            type: "Appartement",
+            floor: "-",
+            rent: 0,
+            charges: 0,
+            status: "NON OCCUPÉ",
+            tenant: "-",
+            description: `Logement ${decodedParam}`,
+          });
+        }
+      }
+    };
+
+    loadUnitData();
   }, [params.id]);
 
   if (!unit) return <div className="p-8 text-center text-gray-500">Logement introuvable ou en cours de chargement...</div>;
@@ -297,13 +373,30 @@ export default function UnitDetailsPage({ params }: { params: { id: string } }) 
                   {history.length > 0 ? history.map((item) => (
                     <tr key={item.id} className="hover:bg-gray-50/50 transition-colors">
                       <td className="px-6 py-3 whitespace-nowrap text-sm">
-                        <span className={`font-medium ${item.type === "Entrée" ? "text-green-600" : "text-red-600"}`}>{item.type}</span>
+                        <Badge
+                          dot
+                          variant={
+                            item.type === "Entrée"
+                              ? "success"
+                              : item.type === "Déménagement"
+                              ? "warning"
+                              : "danger"
+                          }
+                        >
+                          {item.type}
+                        </Badge>
                       </td>
                       <td className="px-6 py-3 whitespace-nowrap text-sm text-gray-600">
                         {item.date}
                       </td>
                       <td className="px-6 py-3 whitespace-nowrap text-sm font-medium text-gray-900">
-                        {item.tenant}
+                        {item.tenantId ? (
+                          <Link href={`/app/locataires/${item.tenantId}`} className="hover:text-primary hover:underline">
+                            {item.tenant}
+                          </Link>
+                        ) : (
+                          item.tenant
+                        )}
                       </td>
                       <td className="px-6 py-3 whitespace-nowrap text-sm text-gray-500">
                         {item.note}

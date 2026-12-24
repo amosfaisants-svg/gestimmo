@@ -406,6 +406,13 @@ export function authenticateLocataire(loginInput: string, passwordInput: string)
 
   if (matched) {
     const defaultCred = defaultTenantCredentials[matched.name?.toUpperCase()];
+    const vaultCred = getStoredVaultCredential("locataire", matched.name || matched.full_name || "");
+    const vaultByIdStatus = matched.id ? getStoredVaultCredential(String(matched.id), "accountStatus") : null;
+    const isInactive =
+      matched.accountStatus === "Inactif" ||
+      vaultCred?.accountStatus === "Inactif" ||
+      vaultByIdStatus === "Inactif";
+
     return {
       id: matched.id || "T-LOC",
       companyId: matched.companyId || matched.company_id,
@@ -414,11 +421,11 @@ export function authenticateLocataire(loginInput: string, passwordInput: string)
       phone: matched.phone || defaultCred?.phone,
       login: matched.login || defaultCred?.login || matched.email || matched.name,
       password: matched.password || defaultCred?.password || "Loca1234!",
-      unit: matched.unit || defaultCred?.unit || "A-101",
-      property: matched.property || defaultCred?.property || "Résidence Les Flamboyants",
-      rent: matched.rent || defaultCred?.rent || 165000,
+      unit: matched.unit || defaultCred?.unit || "-",
+      property: matched.property || defaultCred?.property || "-",
+      rent: matched.rent || defaultCred?.rent || 0,
       role: "Locataire",
-      accountStatus: matched.accountStatus || "Actif",
+      accountStatus: isInactive ? "Inactif" : "Actif",
       createdAt: matched.registeredAt || new Date().toISOString()
     };
   }
@@ -475,6 +482,33 @@ export async function authenticateLocataireAsync(
             matchedDb.id
           );
 
+          const vaultCred = getStoredVaultCredential("locataire", matchedDb.full_name || "");
+          const vaultByIdStatus = getStoredVaultCredential(String(matchedDb.id), "accountStatus");
+          let isDeactivatedRemotely = false;
+          try {
+            const [leasesRes, noticesRes] = await Promise.all([
+              supabase.from("leases").select("status").eq("tenant_id", matchedDb.id),
+              supabase.from("lease_notices").select("status").eq("tenant_id", matchedDb.id),
+            ]);
+            const tenantLeases: any[] = Array.isArray(leasesRes.data) ? leasesRes.data : [];
+            const tenantNotices: any[] = Array.isArray(noticesRes.data) ? noticesRes.data : [];
+            const hasActiveLease = tenantLeases.some(
+              (l) => l.status === "ACTIF" || l.status === "EN_PRÉAVIS" || l.status === "EN PRÉAVIS"
+            );
+            const hasClosedMoveOut = tenantNotices.some(
+              (n) => n.status === "CLÔTURÉ" || n.status === "DÉMÉNAGÉ"
+            );
+            if (!hasActiveLease && hasClosedMoveOut) {
+              isDeactivatedRemotely = true;
+            }
+          } catch { }
+
+          const isInactive =
+            localMatch?.accountStatus === "Inactif" ||
+            vaultCred?.accountStatus === "Inactif" ||
+            vaultByIdStatus === "Inactif" ||
+            isDeactivatedRemotely;
+
           const resultCred: TenantCredential = {
             id: matchedDb.id,
             companyId: matchedDb.company_id || "11111111-1111-1111-1111-111111111111",
@@ -487,7 +521,7 @@ export async function authenticateLocataireAsync(
             property: localMatch?.property || "-",
             rent: localMatch?.rent || 0,
             role: "Locataire",
-            accountStatus: localMatch?.accountStatus === "Inactif" ? "Inactif" : "Actif",
+            accountStatus: isInactive ? "Inactif" : "Actif",
             createdAt: matchedDb.created_at || new Date().toISOString(),
           };
 
