@@ -21,7 +21,9 @@ import {
   Eye, 
   CheckCircle2, 
   Check, 
-  Power 
+  Power,
+  Edit3,
+  RefreshCw 
 } from "lucide-react";
 import Link from "next/link";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -141,9 +143,13 @@ export default function GerantsPage() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [successToast, setSuccessToast] = useState<string | null>(null);
 
-  // Credentials viewing modal
+  // Credentials viewing & editing modal
   const [viewedCredentials, setViewedCredentials] = useState<{ manager: any; isNew: boolean } | null>(null);
   const [isCopied, setIsCopied] = useState(false);
+  const [isEditingCredentials, setIsEditingCredentials] = useState(false);
+  const [editCredLogin, setEditCredLogin] = useState("");
+  const [editCredPassword, setEditCredPassword] = useState("");
+  const [isSavingCredentials, setIsSavingCredentials] = useState(false);
   
   // Modal form states pour ajout
   const [newName, setNewName] = useState("");
@@ -232,6 +238,106 @@ export default function GerantsPage() {
   const showToast = (msg: string) => {
     setSuccessToast(msg);
     setTimeout(() => setSuccessToast(null), 3500);
+  };
+
+  const openCredentialsModal = (manager: any, isNew: boolean = false) => {
+    setIsEditingCredentials(false);
+    setEditCredLogin(manager.login || manager.email || "");
+    setEditCredPassword(manager.password || "Gerant1234!");
+    setViewedCredentials({ manager, isNew });
+  };
+
+  const handleStartEditCredentials = () => {
+    if (!viewedCredentials) return;
+    setEditCredLogin(viewedCredentials.manager.login || viewedCredentials.manager.email || "");
+    const currentPass = viewedCredentials.manager.password || "";
+    setEditCredPassword(currentPass.includes("••••") ? "" : currentPass);
+    setIsEditingCredentials(true);
+  };
+
+  const handleGenerateRandomPassword = () => {
+    const randomDigits = Math.floor(1000 + Math.random() * 9000);
+    setEditCredPassword(`Gest${randomDigits}!`);
+  };
+
+  const handleSaveCredentials = async () => {
+    if (!viewedCredentials) return;
+    const cleanLogin = editCredLogin.trim();
+    const cleanPassword = editCredPassword.trim();
+
+    if (!cleanLogin) {
+      alert("Veuillez renseigner un identifiant / login de connexion.");
+      return;
+    }
+    if (!cleanPassword || cleanPassword.length < 4) {
+      alert("Veuillez saisir un mot de passe d'au moins 4 caractères.");
+      return;
+    }
+
+    setIsSavingCredentials(true);
+    try {
+      const target = viewedCredentials.manager;
+      const updatedManager = {
+        ...target,
+        login: cleanLogin,
+        password: cleanPassword,
+      };
+
+      const ok = await updateProfile(target.id, {
+        permissions: buildProfilePermissions(updatedManager),
+      });
+
+      if (!ok) {
+        alert("Impossible d'enregistrer les identifiants dans la base de données. Veuillez réessayer.");
+        return;
+      }
+
+      const updatedManagers = managers.map((m) => (m.id === target.id ? updatedManager : m));
+      setManagers(updatedManagers);
+      localStorage.setItem("gestimmo_equipe", JSON.stringify(updatedManagers));
+
+      // Synchroniser aussi gestimmo_company_users pour que la connexion fonctionne immédiatement
+      try {
+        const companyId = getActiveCompanyId();
+        const companyUsers = getCompanyUsersForAgency(companyId);
+        const mappedRole = mapUiRoleToCompanyUserRole(updatedManager.role);
+        const exists = companyUsers.some(
+          (u) => u.id === target.id || (target.email && u.email?.toLowerCase() === target.email.toLowerCase())
+        );
+        const nextUsers = exists
+          ? companyUsers.map((u) =>
+              u.id === target.id || (target.email && u.email?.toLowerCase() === target.email.toLowerCase())
+                ? { ...u, login: cleanLogin, password: cleanPassword }
+                : u
+            )
+          : [
+              ...companyUsers,
+              {
+                id: target.id,
+                companyId,
+                name: updatedManager.name,
+                email: updatedManager.email || cleanLogin,
+                phone: updatedManager.phone || "",
+                login: cleanLogin,
+                password: cleanPassword,
+                role: mappedRole,
+                status: (updatedManager.status || "Actif") as "Actif" | "Inactif",
+                dateAdded:
+                  updatedManager.dateAdded ||
+                  new Date().toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric" }),
+                permissions: getDefaultPermissions(mappedRole),
+              },
+            ];
+        saveCompanyUsersForAgency(companyId, nextUsers);
+      } catch {}
+
+      invalidateDatabaseCache();
+      setViewedCredentials({ manager: updatedManager, isNew: false });
+      setIsEditingCredentials(false);
+      showToast("Identifiant et mot de passe mis à jour avec succès !");
+    } finally {
+      setIsSavingCredentials(false);
+    }
   };
 
   const handleToggleStatus = async (manager: any, e?: React.MouseEvent) => {
@@ -1130,9 +1236,9 @@ export default function GerantsPage() {
                   <td className="px-6 py-4 whitespace-nowrap text-right">
                     <div className="flex items-center justify-end gap-2">
                       <button
-                        onClick={() => setViewedCredentials({ manager, isNew: false })}
+                        onClick={() => openCredentialsModal(manager, false)}
                         className="text-xs font-medium text-primary bg-primary/10 hover:bg-primary hover:text-white transition-colors px-3 py-1.5 rounded-lg flex items-center gap-1 shadow-sm"
-                        title="Voir les identifiants de connexion"
+                        title="Voir ou modifier les identifiants de connexion"
                       >
                         <Key className="w-3.5 h-3.5" /> Identifiants
                       </button>
@@ -1163,9 +1269,9 @@ export default function GerantsPage() {
         </div>
       </div>
 
-      {/* Modal Affichage / Copie des identifiants d'accès */}
+      {/* Modal Affichage / Modification / Copie des identifiants d'accès */}
       {viewedCredentials && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/50 backdrop-blur-sm" onClick={() => setViewedCredentials(null)}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/50 backdrop-blur-sm" onClick={() => { setViewedCredentials(null); setIsEditingCredentials(false); }}>
           <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden flex flex-col border border-app-border animate-in fade-in duration-200" onClick={(e) => e.stopPropagation()}>
             <div className="p-6 border-b border-app-border flex justify-between items-center bg-primary-50/40">
               <div className="flex items-center gap-3">
@@ -1174,18 +1280,22 @@ export default function GerantsPage() {
                 </div>
                 <div>
                   <h2 className="text-lg font-bold text-gray-900">
-                    {viewedCredentials.isNew ? "Compte créé avec succès !" : "Identifiants d'accès"}
+                    {isEditingCredentials
+                      ? "Modifier les identifiants"
+                      : viewedCredentials.isNew
+                      ? "Compte créé avec succès !"
+                      : "Identifiants d'accès"}
                   </h2>
                   <p className="text-xs text-gray-500">{viewedCredentials.manager.name} ({viewedCredentials.manager.role})</p>
                 </div>
               </div>
-              <button onClick={() => setViewedCredentials(null)} className="p-2 hover:bg-gray-200 rounded-full text-gray-500 transition-colors">
+              <button onClick={() => { setViewedCredentials(null); setIsEditingCredentials(false); }} className="p-2 hover:bg-gray-200 rounded-full text-gray-500 transition-colors">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <div className="p-6 space-y-4">
-              {viewedCredentials.isNew && (
+              {viewedCredentials.isNew && !isEditingCredentials && (
                 <div className="p-3 bg-green-50 rounded-xl border border-green-200 text-xs text-green-800 flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-green-600 shrink-0" />
                   <span>Le gérant a été ajouté. Transmettez-lui ces identifiants pour qu'il puisse se connecter à son espace.</span>
@@ -1197,24 +1307,59 @@ export default function GerantsPage() {
                   <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-1">
                     Identifiant / Login de connexion
                   </label>
-                  <input
-                    type="text"
-                    readOnly
-                    value={viewedCredentials.manager.login || viewedCredentials.manager.email}
-                    className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm font-mono text-gray-900 select-all font-semibold outline-none"
-                  />
+                  {isEditingCredentials ? (
+                    <input
+                      type="text"
+                      data-no-upper="true"
+                      value={editCredLogin}
+                      onChange={(e) => setEditCredLogin(e.target.value)}
+                      placeholder="Ex: 0174820983 ou email@agence.ci"
+                      className="w-full px-3 py-2 bg-white border border-primary/50 rounded-lg text-sm font-mono text-gray-900 font-semibold outline-none focus:ring-2 focus:ring-primary/20"
+                    />
+                  ) : (
+                    <input
+                      type="text"
+                      readOnly
+                      data-no-upper="true"
+                      value={viewedCredentials.manager.login || viewedCredentials.manager.email}
+                      className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm font-mono text-gray-900 select-all font-semibold outline-none"
+                    />
+                  )}
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-1">
-                    Mot de passe
-                  </label>
-                  <input
-                    type="text"
-                    readOnly
-                    value={viewedCredentials.manager.password || "Gerant1234!"}
-                    className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm font-mono text-primary select-all font-bold outline-none"
-                  />
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider">
+                      Mot de passe
+                    </label>
+                    {isEditingCredentials && (
+                      <button
+                        type="button"
+                        onClick={handleGenerateRandomPassword}
+                        className="text-xs font-medium text-primary hover:underline flex items-center gap-1"
+                      >
+                        <RefreshCw className="w-3 h-3" /> Générer
+                      </button>
+                    )}
+                  </div>
+                  {isEditingCredentials ? (
+                    <input
+                      type="text"
+                      data-no-upper="true"
+                      value={editCredPassword}
+                      onChange={(e) => setEditCredPassword(e.target.value)}
+                      placeholder="Saisissez le nouveau mot de passe"
+                      className="w-full px-3 py-2 bg-white border border-primary/50 rounded-lg text-sm font-mono text-primary font-bold outline-none focus:ring-2 focus:ring-primary/20"
+                    />
+                  ) : (
+                    <input
+                      type="text"
+                      readOnly
+                      data-no-upper="true"
+                      value={viewedCredentials.manager.password || "Gerant1234!"}
+                      className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm font-mono text-primary select-all font-bold outline-none"
+                    />
+                  )}
                 </div>
               </div>
 
@@ -1242,26 +1387,61 @@ export default function GerantsPage() {
               </div>
             </div>
 
-            <div className="p-6 border-t border-app-border bg-gray-50/50 flex items-center justify-between gap-3">
-              <button
-                onClick={() => {
-                  const text = `Identifiant: ${viewedCredentials.manager.login || viewedCredentials.manager.email}\nMot de passe: ${viewedCredentials.manager.password || "Gerant1234!"}`;
-                  navigator.clipboard.writeText(text);
-                  setIsCopied(true);
-                  setTimeout(() => setIsCopied(false), 2500);
-                  showToast("Identifiants copiés dans le presse-papier !");
-                }}
-                className="bg-primary hover:bg-primary/90 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 shadow-sm"
-              >
-                {isCopied ? <Check className="w-4 h-4 text-white" /> : <Copy className="w-4 h-4" />}
-                {isCopied ? "Copié !" : "Copier les identifiants"}
-              </button>
-              <button
-                onClick={() => setViewedCredentials(null)}
-                className="bg-white border border-app-border text-gray-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors"
-              >
-                Fermer
-              </button>
+            <div className="p-6 border-t border-app-border bg-gray-50/50 flex items-center justify-between gap-2 flex-wrap">
+              {isEditingCredentials ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={isSavingCredentials}
+                    onClick={handleSaveCredentials}
+                    className="bg-primary hover:bg-primary/90 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 shadow-sm disabled:opacity-50"
+                  >
+                    <Save className="w-4 h-4" />
+                    {isSavingCredentials ? "Enregistrement..." : "Enregistrer"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingCredentials}
+                    onClick={() => setIsEditingCredentials(false)}
+                    className="bg-white border border-app-border text-gray-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors"
+                  >
+                    Annuler
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const text = `Identifiant: ${viewedCredentials.manager.login || viewedCredentials.manager.email}\nMot de passe: ${viewedCredentials.manager.password || "Gerant1234!"}`;
+                        navigator.clipboard.writeText(text);
+                        setIsCopied(true);
+                        setTimeout(() => setIsCopied(false), 2500);
+                        showToast("Identifiants copiés dans le presse-papier !");
+                      }}
+                      className="bg-primary hover:bg-primary/90 text-white px-3.5 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5 shadow-sm"
+                    >
+                      {isCopied ? <Check className="w-4 h-4 text-white" /> : <Copy className="w-4 h-4" />}
+                      {isCopied ? "Copié !" : "Copier"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleStartEditCredentials}
+                      className="bg-white border border-app-border text-gray-700 px-3.5 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors flex items-center gap-1.5"
+                    >
+                      <Edit3 className="w-4 h-4 text-primary" /> Modifier
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => { setViewedCredentials(null); setIsEditingCredentials(false); }}
+                    className="bg-white border border-app-border text-gray-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors"
+                  >
+                    Fermer
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>

@@ -127,6 +127,93 @@ export default function SettingsPage() {
     setSuccessToast(msg);
     setTimeout(() => setSuccessToast(null), 3500);
   };
+  const [isEditingUserCreds, setIsEditingUserCreds] = useState(false);
+  const [editUserCredLogin, setEditUserCredLogin] = useState("");
+  const [editUserCredPassword, setEditUserCredPassword] = useState("");
+  const [isSavingUserCreds, setIsSavingUserCreds] = useState(false);
+
+  const handleStartEditUserCreds = () => {
+    if (!viewedCredentials) return;
+    setEditUserCredLogin(viewedCredentials.user.login || viewedCredentials.user.email || "");
+    const curPass = viewedCredentials.user.password || "";
+    setEditUserCredPassword(curPass.includes("••••") ? "" : curPass);
+    setIsEditingUserCreds(true);
+  };
+
+  const handleSaveUserCreds = async () => {
+    if (!viewedCredentials) return;
+    const cleanLogin = editUserCredLogin.trim();
+    const cleanPassword = editUserCredPassword.trim();
+    if (!cleanLogin) {
+      alert("Veuillez renseigner un identifiant / login de connexion.");
+      return;
+    }
+    if (!cleanPassword || cleanPassword.length < 4) {
+      alert("Veuillez saisir un mot de passe d'au moins 4 caractères.");
+      return;
+    }
+
+    setIsSavingUserCreds(true);
+    try {
+      const targetUser = viewedCredentials.user;
+      if (isSupabaseConfigured() && isUuidString(targetUser.id)) {
+        let preservedAssigned: string[] = [];
+        try {
+          const rawEq = localStorage.getItem("gestimmo_equipe");
+          const eqList = rawEq ? JSON.parse(rawEq) : [];
+          const eqMatch = Array.isArray(eqList) ? eqList.find((m: any) => m.id === targetUser.id) : null;
+          if (Array.isArray(eqMatch?.assignedLogements)) preservedAssigned = eqMatch.assignedLogements;
+        } catch {}
+
+        const ok = await updateProfile(targetUser.id, {
+          permissions: {
+            ...(targetUser.permissions || getDefaultPermissions(targetUser.role)),
+            assignedLogements: preservedAssigned,
+            login: cleanLogin,
+            password: cleanPassword,
+            status: targetUser.status || "Actif",
+          },
+        });
+        if (!ok) {
+          alert("Impossible d'enregistrer les nouveaux identifiants côté serveur.");
+          return;
+        }
+      }
+
+      const updatedUser: UserAccount = {
+        ...targetUser,
+        login: cleanLogin,
+        password: cleanPassword,
+      };
+      const updatedList = usersList.map((u) => (u.id === targetUser.id ? updatedUser : u));
+      handleSaveUsersList(updatedList);
+
+      // Synchroniser aussi gestimmo_equipe
+      try {
+        const rawEq = localStorage.getItem("gestimmo_equipe");
+        if (rawEq) {
+          const eqList = JSON.parse(rawEq);
+          if (Array.isArray(eqList)) {
+            localStorage.setItem(
+              "gestimmo_equipe",
+              JSON.stringify(
+                eqList.map((m: any) =>
+                  m.id === targetUser.id ? { ...m, login: cleanLogin, password: cleanPassword } : m
+                )
+              )
+            );
+          }
+        }
+      } catch {}
+
+      invalidateDatabaseCache();
+      setViewedCredentials({ user: updatedUser, isNew: false });
+      setIsEditingUserCreds(false);
+      showToast("Identifiant et mot de passe mis à jour avec succès !");
+    } finally {
+      setIsSavingUserCreds(false);
+    }
+  };
   const [isSavedCompany, setIsSavedCompany] = useState(false);
   const [isSavedBank, setIsSavedBank] = useState(false);
 
@@ -2349,13 +2436,17 @@ export default function SettingsPage() {
                 </div>
                 <div>
                   <h3 className="text-lg font-bold text-gray-900">
-                    {viewedCredentials.isNew ? "Compte utilisateur créé !" : "Identifiants d'accès utilisateur"}
+                    {isEditingUserCreds
+                      ? "Modifier les identifiants"
+                      : viewedCredentials.isNew
+                      ? "Compte utilisateur créé !"
+                      : "Identifiants d'accès utilisateur"}
                   </h3>
                   <p className="text-xs text-gray-500">Accès généré pour l'Espace Administration</p>
                 </div>
               </div>
               <button
-                onClick={() => setViewedCredentials(null)}
+                onClick={() => { setViewedCredentials(null); setIsEditingUserCreds(false); }}
                 className="p-1.5 hover:bg-gray-100 rounded-full text-gray-400 hover:text-gray-600 transition-colors"
               >
                 <X className="w-5 h-5" />
@@ -2379,18 +2470,49 @@ export default function SettingsPage() {
                   <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider block mb-1">
                     Identifiant / E-mail de connexion :
                   </label>
-                  <div className="bg-white border border-gray-200 rounded-lg px-3 py-2 font-mono text-sm font-semibold text-primary select-all">
-                    {viewedCredentials.user.login || viewedCredentials.user.email}
-                  </div>
+                  {isEditingUserCreds ? (
+                    <input
+                      type="text"
+                      data-no-upper="true"
+                      value={editUserCredLogin}
+                      onChange={(e) => setEditUserCredLogin(e.target.value)}
+                      className="w-full bg-white border border-primary/50 rounded-lg px-3 py-2 font-mono text-sm font-semibold text-primary outline-none focus:ring-2 focus:ring-primary/20"
+                    />
+                  ) : (
+                    <div className="bg-white border border-gray-200 rounded-lg px-3 py-2 font-mono text-sm font-semibold text-primary select-all">
+                      {viewedCredentials.user.login || viewedCredentials.user.email}
+                    </div>
+                  )}
                 </div>
 
                 <div>
-                  <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider block mb-1">
-                    Mot de passe temporaire :
-                  </label>
-                  <div className="bg-white border border-gray-200 rounded-lg px-3 py-2 font-mono text-sm font-semibold text-emerald-600 select-all">
-                    {viewedCredentials.user.password || "Gest1234!"}
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-semibold text-gray-600 uppercase tracking-wider block">
+                      Mot de passe :
+                    </label>
+                    {isEditingUserCreds && (
+                      <button
+                        type="button"
+                        onClick={() => setEditUserCredPassword(`Gest${Math.floor(1000 + Math.random() * 9000)}!`)}
+                        className="text-xs font-medium text-primary hover:underline flex items-center gap-1"
+                      >
+                        <RefreshCw className="w-3 h-3" /> Générer
+                      </button>
+                    )}
                   </div>
+                  {isEditingUserCreds ? (
+                    <input
+                      type="text"
+                      data-no-upper="true"
+                      value={editUserCredPassword}
+                      onChange={(e) => setEditUserCredPassword(e.target.value)}
+                      className="w-full bg-white border border-primary/50 rounded-lg px-3 py-2 font-mono text-sm font-semibold text-emerald-600 outline-none focus:ring-2 focus:ring-primary/20"
+                    />
+                  ) : (
+                    <div className="bg-white border border-gray-200 rounded-lg px-3 py-2 font-mono text-sm font-semibold text-emerald-600 select-all">
+                      {viewedCredentials.user.password || "Gest1234!"}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -2400,26 +2522,60 @@ export default function SettingsPage() {
               Cet utilisateur peut désormais se connecter sur la page de Connexion avec ces accès.
             </div>
 
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                onClick={() => {
-                  const textToCopy = `Bonjour ${viewedCredentials.user.name},\nVoici vos accès pour l'Espace Administration GESTIMMO :\nIdentifiant: ${viewedCredentials.user.login || viewedCredentials.user.email}\nMot de passe: ${viewedCredentials.user.password || "Gest1234!"}`;
-                  navigator.clipboard.writeText(textToCopy);
-                  setIsCopied(true);
-                  setTimeout(() => setIsCopied(false), 3000);
-                }}
-                className="bg-white border border-app-border text-gray-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors flex items-center shadow-sm"
-              >
-                {isCopied ? <Check className="w-4 h-4 mr-2 text-emerald-600" /> : <Copy className="w-4 h-4 mr-2 text-gray-500" />}
-                {isCopied ? "Copié !" : "Copier les accès"}
-              </button>
+            <div className="flex items-center justify-end gap-2.5 pt-2 flex-wrap">
+              {isEditingUserCreds ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={isSavingUserCreds}
+                    onClick={() => setIsEditingUserCreds(false)}
+                    className="bg-white border border-app-border text-gray-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors"
+                  >
+                    Annuler
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingUserCreds}
+                    onClick={handleSaveUserCreds}
+                    className="bg-primary text-white px-5 py-2 rounded-lg text-sm font-medium hover:bg-primary/90 transition-colors shadow-sm flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Save className="w-4 h-4" />
+                    {isSavingUserCreds ? "Enregistrement..." : "Enregistrer"}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleStartEditUserCreds}
+                    className="bg-white border border-app-border text-gray-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors flex items-center gap-1.5 shadow-sm"
+                  >
+                    <Edit3 className="w-4 h-4 text-primary" /> Modifier
+                  </button>
 
-              <button
-                onClick={() => setViewedCredentials(null)}
-                className="bg-primary text-white px-5 py-2 rounded-lg text-sm font-medium hover:bg-primary/90 transition-colors shadow-sm"
-              >
-                Fermer
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const textToCopy = `Bonjour ${viewedCredentials.user.name},\nVoici vos accès pour l'Espace Administration GESTIMMO :\nIdentifiant: ${viewedCredentials.user.login || viewedCredentials.user.email}\nMot de passe: ${viewedCredentials.user.password || "Gest1234!"}`;
+                      navigator.clipboard.writeText(textToCopy);
+                      setIsCopied(true);
+                      setTimeout(() => setIsCopied(false), 3000);
+                    }}
+                    className="bg-white border border-app-border text-gray-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors flex items-center shadow-sm"
+                  >
+                    {isCopied ? <Check className="w-4 h-4 mr-2 text-emerald-600" /> : <Copy className="w-4 h-4 mr-2 text-gray-500" />}
+                    {isCopied ? "Copié !" : "Copier les accès"}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => { setViewedCredentials(null); setIsEditingUserCreds(false); }}
+                    className="bg-primary text-white px-5 py-2 rounded-lg text-sm font-medium hover:bg-primary/90 transition-colors shadow-sm"
+                  >
+                    Fermer
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>
