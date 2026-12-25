@@ -321,3 +321,84 @@ export function generateReminderQrDataUrl(
   const text = buildReminderQrPayload(input);
   return renderQrTextToDataUrl(text, pixelSize);
 }
+
+export interface TerminationQrInput {
+  reference: string;
+  agencyName?: string;
+  tenantName: string;
+  tenantPhone?: string;
+  unitDisplay: string;
+  propertyName?: string;
+  notificationDate?: string;
+  exitDate?: string;
+  status?: string;
+  depositAmount: number;
+  worksDeductions: number;
+  unpaidAmount: number;
+  netBalance: number; // positif = net à restituer au locataire, négatif = reste dû par le locataire
+  reason?: string;
+}
+
+/**
+ * Construit le texte lisible affiché au scan du QR code d'une attestation de résiliation / solde de tout compte.
+ */
+export function buildTerminationQrPayload(input: TerminationQrInput): string {
+  const locationLabel = [input.unitDisplay, input.propertyName]
+    .filter((v) => v && v !== "-" && v !== "Inconnu")
+    .join(" - ");
+
+  const lines: string[] = [
+    "ATTESTATION DE RESILIATION DE BAIL",
+    `Ref : ${toCleanAscii(input.reference || "-")}`,
+  ];
+
+  if (input.agencyName) {
+    lines.push(`Agence : ${toCleanAscii(input.agencyName)}`);
+  }
+
+  lines.push(`Locataire : ${toCleanAscii(input.tenantName || "Locataire")}`);
+  if (input.tenantPhone) {
+    lines.push(`Tel : ${toCleanAscii(input.tenantPhone)}`);
+  }
+  if (locationLabel) {
+    lines.push(`Logement : ${toCleanAscii(locationLabel)}`);
+  }
+  if (input.notificationDate && input.notificationDate !== "-") {
+    lines.push(`Date notification : ${toCleanAscii(input.notificationDate)}`);
+  }
+  if (input.exitDate && input.exitDate !== "-") {
+    lines.push(`Date sortie : ${toCleanAscii(input.exitDate)}`);
+  }
+  if (input.status) {
+    lines.push(`Statut : ${toCleanAscii(input.status)}`);
+  }
+
+  lines.push(`Caution initiale : ${toCleanAscii(formatAmountFCFA(input.depositAmount || 0))}`);
+  lines.push(`Retenues travaux : ${toCleanAscii(formatAmountFCFA(input.worksDeductions || 0))}`);
+  if ((input.unpaidAmount || 0) > 0) {
+    lines.push(`Loyers impayes : ${toCleanAscii(formatAmountFCFA(input.unpaidAmount))}`);
+  }
+
+  if (input.netBalance < 0) {
+    lines.push(`Reste du par locataire : ${toCleanAscii(formatAmountFCFA(Math.abs(input.netBalance)))}`);
+  } else {
+    lines.push(`Net a restituer : ${toCleanAscii(formatAmountFCFA(input.netBalance))}`);
+  }
+
+  if (input.reason) {
+    lines.push(`Motif : ${toCleanAscii(input.reason).slice(0, 80)}`);
+  }
+
+  return lines.join("\n");
+}
+
+/**
+ * Génère de manière synchrone l'image PNG/SVG Data URL du QR code d'une attestation de résiliation.
+ */
+export function generateTerminationQrDataUrl(
+  input: TerminationQrInput,
+  pixelSize: number = 220
+): string {
+  const text = buildTerminationQrPayload(input);
+  return renderQrTextToDataUrl(text, pixelSize);
+}

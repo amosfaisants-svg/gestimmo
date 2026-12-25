@@ -149,6 +149,8 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
   const [isMoveOutModalOpen, setIsMoveOutModalOpen] = useState(false);
   const [moveOutDate, setMoveOutDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [moveOutNote, setMoveOutNote] = useState("Déménagement du locataire");
+  const [moveOutWorksAmount, setMoveOutWorksAmount] = useState("0");
+  const [moveOutWorksLabel, setMoveOutWorksLabel] = useState("");
   const [isProcessingMoveOut, setIsProcessingMoveOut] = useState(false);
   const [moveOutSuccessBanner, setMoveOutSuccessBanner] = useState<{
     unitHref: string;
@@ -774,6 +776,12 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
       } catch (e) {
         console.error("Supabase updateLease error:", e);
       }
+
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("storage"));
+        window.dispatchEvent(new Event("gestimmo_baux_updated"));
+        window.dispatchEvent(new Event("gestimmo_preavis_updated"));
+      }
     }
   };
 
@@ -972,6 +980,14 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
         console.error(e);
       }
 
+      const parsedWorksAmount = Math.max(0, Number(moveOutWorksAmount.replace(/\D/g, "")) || 0);
+      const cleanWorksLabel = moveOutWorksLabel.trim() || "Frais de remise en état (travaux)";
+      const monthlyRentVal = (Number(lease.rent) || 0) + (Number(lease.charges) || 0);
+      const cautionM = Number(lease.cautionMonths || lease.caution_months || 0);
+      const cautionDepositVal =
+        cautionM > 0 && monthlyRentVal > 0 ? cautionM * monthlyRentVal : Number(lease.deposit || 0);
+      const netRefundVal = Math.max(0, cautionDepositVal - parsedWorksAmount - unpaidAmountAtExit);
+
       try {
         await createLeaseNotice({
           lease_id: isUUID(lease.id) ? lease.id : null,
@@ -983,20 +999,73 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
           notice_months: 0,
           reason: cleanNote,
           status: "CLÔTURÉ",
-          deposit_refunded: 0,
-          repairs_deducted: 0,
+          deposit_refunded: netRefundVal,
+          repairs_deducted: parsedWorksAmount,
         });
       } catch (e) {
         console.warn("Supabase createLeaseNotice (déménagement) warning:", e);
       }
 
-      // 5. Invalider le cache et notifier toute l'application
+      // 5. Synchroniser aussi la page Résiliations (gestimmo_preavis + retenues travaux), invalider le cache et notifier l'application
+      try {
+        const deductionItemsList =
+          parsedWorksAmount > 0
+            ? [{ id: `W-${Date.now()}`, label: cleanWorksLabel, amount: parsedWorksAmount }]
+            : [];
+
+        if (parsedWorksAmount > 0) {
+          const rawDed = localStorage.getItem("gestimmo_resiliation_deductions");
+          const dedMap = rawDed ? JSON.parse(rawDed) : {};
+          dedMap[`lease-${lease.id}`] = {
+            total: parsedWorksAmount,
+            items: deductionItemsList,
+            notes: cleanNote,
+            updatedAt: new Date().toISOString(),
+          };
+          localStorage.setItem("gestimmo_resiliation_deductions", JSON.stringify(dedMap));
+        }
+
+        const rawPreavis = localStorage.getItem("gestimmo_preavis");
+        const existingPreavis: any[] = rawPreavis ? JSON.parse(rawPreavis) : [];
+        const newPreavisEntry = {
+          id: `RES-${String(lease.id).slice(0, 6).toUpperCase()}`,
+          leaseId: lease.id,
+          leaseCode: getLeaseDisplayCode(lease),
+          tenantId: resolvedTenantId || lease.tenantId || "",
+          tenant: lease.tenant || "Locataire",
+          phone: resolvedTenantPhone || "",
+          unit: formatUnitDisplay(lease.unit),
+          unitId: resolvedUnitId || lease.unitId || "",
+          property: lease.property || "",
+          requestDate: formattedExitDate,
+          exitDate: formattedExitDate,
+          durationMonths: 0,
+          initiatedBy: "LOCATAIRE",
+          reason: cleanNote,
+          deposit: cautionDepositVal,
+          deductions: parsedWorksAmount,
+          deductionItems: deductionItemsList,
+          unpaidAmount: unpaidAmountAtExit,
+          unpaidMonths: unpaidMonthsAtExit,
+          status: "RÉSILIÉ",
+          notes: `${cleanNote}${lease.start ? ` (Entré le ${lease.start})` : ""} — Compte locataire désactivé`,
+        };
+        const updatedPreavis = [
+          newPreavisEntry,
+          ...(Array.isArray(existingPreavis) ? existingPreavis.filter((p: any) => p.leaseId !== lease.id) : []),
+        ];
+        localStorage.setItem("gestimmo_preavis", JSON.stringify(updatedPreavis));
+      } catch (e) {
+        console.error(e);
+      }
+
       invalidateDatabaseCache();
       if (typeof window !== "undefined") {
         window.dispatchEvent(new Event("storage"));
         window.dispatchEvent(new Event("gestimmo_baux_updated"));
         window.dispatchEvent(new Event("gestimmo_logements_updated"));
         window.dispatchEvent(new Event("gestimmo_locataires_updated"));
+        window.dispatchEvent(new Event("gestimmo_preavis_updated"));
       }
 
       setIsMoveOutModalOpen(false);
@@ -1074,6 +1143,8 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
                 onClick={() => {
                   setMoveOutDate(new Date().toISOString().slice(0, 10));
                   setMoveOutNote("Déménagement du locataire");
+                  setMoveOutWorksAmount("0");
+                  setMoveOutWorksLabel("");
                   setIsMoveOutModalOpen(true);
                 }}
                 className="bg-amber-50 border border-amber-300 text-amber-800 px-4 py-2 rounded-lg text-sm font-medium hover:bg-amber-100 transition-colors flex items-center shadow-sm cursor-pointer"
@@ -2013,6 +2084,32 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
                     value={moveOutNote}
                     onChange={(e) => setMoveOutNote(e.target.value)}
                     placeholder="Ex: Déménagement du locataire"
+                    className="w-full px-3 py-2 border border-app-border rounded-lg text-sm text-gray-900 outline-none focus:ring-2 focus:ring-primary/20"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+                    Retenues / Travaux remise en état (F CFA)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="500"
+                    value={moveOutWorksAmount}
+                    onChange={(e) => setMoveOutWorksAmount(e.target.value)}
+                    placeholder="0"
+                    className="w-full px-3 py-2 border border-app-border rounded-lg text-sm text-gray-900 outline-none focus:ring-2 focus:ring-primary/20"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+                    Détail des travaux (optionnel)
+                  </label>
+                  <input
+                    type="text"
+                    value={moveOutWorksLabel}
+                    onChange={(e) => setMoveOutWorksLabel(e.target.value)}
+                    placeholder="Ex: Peinture salon, serrure..."
                     className="w-full px-3 py-2 border border-app-border rounded-lg text-sm text-gray-900 outline-none focus:ring-2 focus:ring-primary/20"
                   />
                 </div>
