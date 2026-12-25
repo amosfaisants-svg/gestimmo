@@ -24,7 +24,7 @@ import { ensureOwnerCredentials, OwnerCredential } from "@/lib/ownerCredentials"
 import { usePermissions } from "@/hooks/usePermissions";
 import { AccessDeniedCard } from "@/components/ui/AccessDeniedCard";
 import { Badge } from "@/components/ui/Badge";
-import { createOwner, updateOwner, fetchOwners } from "@/lib/dataService";
+import { createOwner, updateOwner, fetchOwners, invalidateDatabaseCache } from "@/lib/dataService";
 import { 
   saveGenericTemplate, 
   getGenericTemplate, 
@@ -627,7 +627,7 @@ function NouveauProprietaireForm() {
       if (existingOwner) oldOwnerName = existingOwner.name || existingOwner.full_name;
 
       try {
-        await updateOwner(editId, {
+        const updatedOk = await updateOwner(editId, {
           full_name: trimmedNewNom,
           email,
           phone: cleanPhone,
@@ -636,6 +636,11 @@ function NouveauProprietaireForm() {
           address: adresse,
           id_card_number: cni,
         });
+        if (!updatedOk) {
+          alert("Attention : la mise à jour sur le serveur a échoué. Veuillez réessayer.");
+          return;
+        }
+        invalidateDatabaseCache();
       } catch (err) {
         console.warn("Supabase updateOwner error:", err);
       }

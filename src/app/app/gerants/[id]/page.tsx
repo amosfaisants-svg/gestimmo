@@ -50,7 +50,44 @@ const defaultLogements = [
 
 import { usePermissions } from "@/hooks/usePermissions";
 import { AccessDeniedCard } from "@/components/ui/AccessDeniedCard";
-import { loadAllDataFromDatabase } from "@/lib/dataService";
+import { loadAllDataFromDatabase, updateProfile, invalidateDatabaseCache } from "@/lib/dataService";
+import { getActiveCompanyId } from "@/lib/authSession";
+import { getCompanyUsersForAgency, saveCompanyUsersForAgency, UserAccount } from "@/lib/companyCredentials";
+
+const mapUiRoleToDbRole = (role: string): string => {
+  const rUpper = (role || "").toUpperCase();
+  if (rUpper.includes("ADMIN") || rUpper.includes("SUPER")) return "ADMINISTRATEUR";
+  if (rUpper.includes("COMPTABL")) return "COMPTABLE";
+  if (rUpper.includes("AGENT")) return "AGENT_TERRAIN";
+  return "GESTIONNAIRE";
+};
+
+const mapUiRoleToCompanyUserRole = (role: string): UserAccount["role"] => {
+  const rUpper = (role || "").toUpperCase();
+  if (rUpper.includes("ADMIN") || rUpper.includes("SUPER")) return "Administrateur";
+  if (rUpper.includes("COMPTABL")) return "Comptable";
+  if (rUpper.includes("AGENT")) return "Agent de terrain";
+  return "Gestionnaire";
+};
+
+const buildProfilePermissions = (m: any) => {
+  const gp = m.gerantPermissions || {
+    canViewReceipts: true,
+    canManageContracts: true,
+    canManageDocuments: true,
+    canManageLogements: true,
+  };
+  return {
+    canViewReceipts: gp.canViewReceipts ?? true,
+    canManageContracts: gp.canManageContracts ?? true,
+    canManageDocuments: gp.canManageDocuments ?? true,
+    canManageLogements: gp.canManageLogements ?? true,
+    assignedLogements: Array.isArray(m.assignedLogements) ? m.assignedLogements : [],
+    login: m.login || m.phone || m.email || "",
+    ...(m.password && !String(m.password).includes("••••") ? { password: m.password } : {}),
+    status: m.status || "Actif",
+  };
+};
 
 export default function ManagerDetailsPage({ params }: { params: { id: string } }) {
   const { can } = usePermissions();
@@ -106,6 +143,16 @@ export default function ManagerDetailsPage({ params }: { params: { id: string } 
           const localMatch = Array.isArray(storedManagers) 
             ? storedManagers.find((m: any) => m.id === p.id || m.email?.toLowerCase() === p.email?.toLowerCase()) 
             : null;
+          const remotePerms = (p.permissions || {}) as any;
+          const assignedLogements = Array.isArray(remotePerms.assignedLogements)
+            ? remotePerms.assignedLogements
+            : (localMatch?.assignedLogements || []);
+          const gerantPermissions = {
+            canViewReceipts: remotePerms.canViewReceipts ?? localMatch?.gerantPermissions?.canViewReceipts ?? true,
+            canManageContracts: remotePerms.canManageContracts ?? localMatch?.gerantPermissions?.canManageContracts ?? true,
+            canManageDocuments: remotePerms.canManageDocuments ?? localMatch?.gerantPermissions?.canManageDocuments ?? true,
+            canManageLogements: remotePerms.canManageLogements ?? localMatch?.gerantPermissions?.canManageLogements ?? true,
+          };
           return {
             id: p.id,
             name: p.full_name,
@@ -113,17 +160,17 @@ export default function ManagerDetailsPage({ params }: { params: { id: string } 
             phone: p.phone || '',
             email: p.email,
             login:
-              (p.permissions as any)?.login ||
+              remotePerms.login ||
               localMatch?.login ||
               (p.phone ? p.phone.replace(/\s+/g, '') : '') ||
               p.email,
-            password: (p.permissions as any)?.password || localMatch?.password || '••••••••',
-            status: localMatch?.status || 'Actif',
-            propertiesCount: localMatch?.propertiesCount || (localMatch?.assignedLogements?.length || 0),
+            password: remotePerms.password || localMatch?.password || '••••••••',
+            status: remotePerms.status || localMatch?.status || 'Actif',
+            propertiesCount: assignedLogements.length,
             performance: localMatch?.performance || 0,
             collected: localMatch?.collected || 0,
-            assignedLogements: localMatch?.assignedLogements || [],
-            gerantPermissions: localMatch?.gerantPermissions || p.permissions || { canViewReceipts: true, canManageContracts: true, canManageDocuments: true, canManageLogements: true }
+            assignedLogements,
+            gerantPermissions,
           };
         });
       } else if (storedManagers.length > 0) {
@@ -131,13 +178,6 @@ export default function ManagerDetailsPage({ params }: { params: { id: string } 
       } else {
         all = defaultManagers;
       }
-
-      // Merge any default managers not present
-      defaultManagers.forEach(dm => {
-        if (!all.some(m => m.id === dm.id)) {
-          all.push(dm);
-        }
-      });
 
       // Synchronize back to localStorage if needed
       if (typeof window !== "undefined" && all.length > 0) {
@@ -214,22 +254,64 @@ export default function ManagerDetailsPage({ params }: { params: { id: string } 
     initData();
   }, [params.id]);
 
-  const handleToggleStatus = () => {
-    if (!manager) return;
-    const nextStatus = manager.status === "Actif" || !manager.status ? "Inactif" : "Actif";
-    const updatedManager = { ...manager, status: nextStatus };
+  const persistManagerUpdate = async (updatedManager: any, toastMessage?: string): Promise<boolean> => {
+    const ok = await updateProfile(updatedManager.id, {
+      full_name: updatedManager.name,
+      email: updatedManager.email,
+      phone: updatedManager.phone || null,
+      role: mapUiRoleToDbRole(updatedManager.role),
+      permissions: buildProfilePermissions(updatedManager),
+    });
+
+    if (!ok) {
+      alert("Impossible d'enregistrer les modifications dans la base de données. Veuillez réessayer.");
+      return false;
+    }
+
     setManager(updatedManager);
 
     const stored = localStorage.getItem("gestimmo_equipe");
     if (stored) {
-      const all = JSON.parse(stored);
-      const updatedAll = all.map((m: any) => m.id === manager.id ? updatedManager : m);
-      localStorage.setItem("gestimmo_equipe", JSON.stringify(updatedAll));
+      try {
+        const all = JSON.parse(stored);
+        const updatedAll = all.map((m: any) => (m.id === updatedManager.id ? updatedManager : m));
+        localStorage.setItem("gestimmo_equipe", JSON.stringify(updatedAll));
+      } catch {}
     }
-    showToast(`Compte de ${manager.name} passé à "${nextStatus}".`);
+
+    // Synchroniser aussi gestimmo_company_users pour Paramètres -> Utilisateurs
+    try {
+      const companyId = getActiveCompanyId();
+      const companyUsers = getCompanyUsersForAgency(companyId);
+      const nextUsers = companyUsers.map((u) =>
+        u.id === updatedManager.id ||
+        (manager?.email && u.email?.toLowerCase() === manager.email.toLowerCase())
+          ? {
+              ...u,
+              name: updatedManager.name,
+              email: updatedManager.email || u.email,
+              phone: updatedManager.phone || u.phone,
+              role: mapUiRoleToCompanyUserRole(updatedManager.role),
+              status: (updatedManager.status || "Actif") as "Actif" | "Inactif",
+            }
+          : u
+      );
+      saveCompanyUsersForAgency(companyId, nextUsers);
+    } catch {}
+
+    invalidateDatabaseCache();
+    if (toastMessage) showToast(toastMessage);
+    return true;
   };
 
-  const handleSavePermissions = () => {
+  const handleToggleStatus = async () => {
+    if (!manager) return;
+    const nextStatus = manager.status === "Actif" || !manager.status ? "Inactif" : "Actif";
+    const updatedManager = { ...manager, status: nextStatus };
+    await persistManagerUpdate(updatedManager, `Compte de ${manager.name} passé à "${nextStatus}".`);
+  };
+
+  const handleSavePermissions = async () => {
     if (!manager) return;
     const updatedPermissions = {
       canViewReceipts,
@@ -238,15 +320,7 @@ export default function ManagerDetailsPage({ params }: { params: { id: string } 
       canManageLogements,
     };
     const updatedManager = { ...manager, gerantPermissions: updatedPermissions };
-    setManager(updatedManager);
-
-    const stored = localStorage.getItem("gestimmo_equipe");
-    if (stored) {
-      const all = JSON.parse(stored);
-      const updatedAll = all.map((m: any) => m.id === manager.id ? updatedManager : m);
-      localStorage.setItem("gestimmo_equipe", JSON.stringify(updatedAll));
-    }
-    showToast("Droits et permissions du gérant mis à jour !");
+    await persistManagerUpdate(updatedManager, "Droits et permissions du gérant mis à jour !");
   };
 
   if (isLoading) {
@@ -306,24 +380,19 @@ export default function ManagerDetailsPage({ params }: { params: { id: string } 
 
   const filteredUnassignedBiens = Array.from(new Set(filteredUnassignedProperties.map(p => p.property)));
 
-  const handleUnassignProperty = (logementId: string) => {
+  const handleUnassignProperty = async (logementId: string) => {
     if (!confirm("Voulez-vous vraiment retirer ce logement de la gestion de ce gérant ?")) return;
     
     const updatedAssigned = manager.assignedLogements.filter((id: string) => id !== logementId);
     const updatedManager = { ...manager, assignedLogements: updatedAssigned, propertiesCount: updatedAssigned.length };
     
-    setManager(updatedManager);
-    setAssignedLogementsGlobal(prev => prev.filter(id => id !== logementId));
-    
-    const stored = localStorage.getItem("gestimmo_equipe");
-    if (stored) {
-      const all = JSON.parse(stored);
-      const updatedAll = all.map((m: any) => m.id === manager.id ? updatedManager : m);
-      localStorage.setItem("gestimmo_equipe", JSON.stringify(updatedAll));
+    const ok = await persistManagerUpdate(updatedManager, "Logement retiré du portefeuille du gérant.");
+    if (ok) {
+      setAssignedLogementsGlobal(prev => prev.filter(id => id !== logementId));
     }
   };
 
-  const handleAssignProperty = () => {
+  const handleAssignProperty = async () => {
     if (!selectedProperty) return;
     
     let unitsToAssign: string[] = [];
@@ -344,21 +413,15 @@ export default function ManagerDetailsPage({ params }: { params: { id: string } 
       unitsToAssign = [selectedProperty];
     }
 
-    const updatedAssigned = [...(manager.assignedLogements || []), ...unitsToAssign];
+    const updatedAssigned = Array.from(new Set([...(manager.assignedLogements || []), ...unitsToAssign]));
     const updatedManager = { ...manager, assignedLogements: updatedAssigned, propertiesCount: updatedAssigned.length };
     
-    setManager(updatedManager);
-    setAssignedLogementsGlobal(prev => [...prev, ...unitsToAssign]);
-    
-    const stored = localStorage.getItem("gestimmo_equipe");
-    if (stored) {
-      const all = JSON.parse(stored);
-      const updatedAll = all.map((m: any) => m.id === manager.id ? updatedManager : m);
-      localStorage.setItem("gestimmo_equipe", JSON.stringify(updatedAll));
+    const ok = await persistManagerUpdate(updatedManager, "Logement(s) assigné(s) avec succès !");
+    if (ok) {
+      setAssignedLogementsGlobal(prev => Array.from(new Set([...prev, ...unitsToAssign])));
+      setIsAssignModalOpen(false);
+      setSelectedProperty("");
     }
-    
-    setIsAssignModalOpen(false);
-    setSelectedProperty("");
   };
 
   const openEditModal = () => {
@@ -369,25 +432,20 @@ export default function ManagerDetailsPage({ params }: { params: { id: string } 
     setIsEditModalOpen(true);
   };
 
-  const handleUpdateManager = () => {
+  const handleUpdateManager = async () => {
+    const cleanPhone = editPhone ? editPhone.replace(/\D/g, '') : manager.phone;
+    const cleanEmail = editEmail ? editEmail.trim().toLowerCase() : manager.email;
     const updatedManager = { 
       ...manager, 
       name: editName ? editName.trim().toUpperCase() : manager.name, 
       role: editRole, 
-      phone: editPhone ? editPhone.replace(/\D/g, '') : manager.phone, 
-      email: editEmail 
+      phone: cleanPhone, 
+      email: cleanEmail 
     };
-    setManager(updatedManager);
-    
-    // Update local storage
-    const stored = localStorage.getItem("gestimmo_equipe");
-    if (stored) {
-      const all = JSON.parse(stored);
-      const updatedAll = all.map((m: any) => m.id === manager.id ? updatedManager : m);
-      localStorage.setItem("gestimmo_equipe", JSON.stringify(updatedAll));
+    const ok = await persistManagerUpdate(updatedManager, "Profil du collaborateur modifié et enregistré !");
+    if (ok) {
+      setIsEditModalOpen(false);
     }
-    
-    setIsEditModalOpen(false);
   };
 
   // Calculate dynamic stats

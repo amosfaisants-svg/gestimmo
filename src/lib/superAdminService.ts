@@ -1,5 +1,5 @@
 import { supabase } from "./supabase";
-import { isSupabaseConfigured, DEFAULT_COMPANY_ID } from "./dataService";
+import { isSupabaseConfigured, DEFAULT_COMPANY_ID, invalidateDatabaseCache } from "./dataService";
 import { saveStoredVaultCredential, getStoredVaultCredential } from "./authSession";
 import { getDefaultPermissions, saveCompanyUsersForAgency } from "./companyCredentials";
 
@@ -257,7 +257,22 @@ export async function syncAgenciesWithSupabase(): Promise<SaaSAgency[]> {
     const dbProfiles: any[] = profilesRes.data || [];
 
     const mergedMap = new Map<string, SaaSAgency>();
-    localAgencies.forEach((ag) => mergedMap.set(ag.id, { ...ag }));
+    const dbCompanyIds = new Set(dbCompanies.map((c) => c.id));
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+    localAgencies.forEach((ag) => {
+      // Si la table companies a répondu, retirer les agences UUID locales qui n'existent plus dans Supabase
+      if (
+        !companiesRes.error &&
+        dbCompanies.length > 0 &&
+        ag.id !== DEFAULT_COMPANY_ID &&
+        uuidPattern.test(ag.id) &&
+        !dbCompanyIds.has(ag.id)
+      ) {
+        return;
+      }
+      mergedMap.set(ag.id, { ...ag });
+    });
 
     dbCompanies.forEach((comp) => {
       const existing = mergedMap.get(comp.id);
@@ -298,6 +313,8 @@ export async function syncAgenciesWithSupabase(): Promise<SaaSAgency[]> {
           email: comp.email || existing.email,
           phone: comp.phone || existing.phone,
           address: comp.address || existing.address,
+          plan: validPlan,
+          monthlyFee: SAAS_PLANS[validPlan].monthlyPrice,
           password: syncedPass,
           showSuperAdminMenu: syncedShowSuperAdmin,
           propertiesCount: compProps.length,
@@ -619,14 +636,25 @@ export async function toggleAgencySuperAdminMenuAccess(agencyId: string): Promis
 
       if (Array.isArray(profiles) && profiles.length > 0) {
         for (const prof of profiles) {
-          await (supabase.from("profiles") as any)
-            .update({
-              permissions: {
-                ...(prof.permissions || {}),
-                showSuperAdminMenu: nextValue,
-              },
-            })
-            .eq("id", prof.id);
+          const nextPerms = {
+            ...(prof.permissions || {}),
+            showSuperAdminMenu: nextValue,
+          };
+          const res = await fetch("/api/admin/db-mutate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "update_profile",
+              id: prof.id,
+              updates: { permissions: nextPerms },
+            }),
+            cache: "no-store",
+          }).catch(() => null);
+          if (!res || !res.ok) {
+            await (supabase.from("profiles") as any)
+              .update({ permissions: nextPerms })
+              .eq("id", prof.id);
+          }
         }
       }
     } catch (e) {
@@ -640,6 +668,99 @@ export async function toggleAgencySuperAdminMenuAccess(agencyId: string): Promis
   }
 
   return updated;
+}
+
+/**
+ * Supprime définitivement une agence SaaS (Supabase companies + tables liées + localStorage + utilisateurs).
+ */
+export async function deleteSaaSAgency(agencyId: string): Promise<{ ok: boolean; error?: string }> {
+  if (!agencyId) return { ok: false, error: "Identifiant d'agence manquant." };
+
+  let remoteOk = true;
+  let remoteError: string | undefined;
+
+  if (isSupabaseConfigured() && typeof window !== "undefined") {
+    try {
+      const res = await fetch("/api/admin/db-mutate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "delete_company", id: agencyId }),
+        cache: "no-store",
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        remoteOk = false;
+        remoteError = data?.error || `Erreur serveur (HTTP ${res.status})`;
+        // Repli direct si la route serveur échoue
+        const { error } = await (supabase.from("companies") as any).delete().eq("id", agencyId);
+        if (!error) {
+          remoteOk = true;
+          remoteError = undefined;
+        }
+      }
+    } catch (err: any) {
+      remoteOk = false;
+      remoteError = err?.message || "Erreur réseau lors de la suppression de l'agence.";
+    }
+  }
+
+  if (!remoteOk) {
+    return { ok: false, error: remoteError || "Impossible de supprimer l'agence dans Supabase." };
+  }
+
+  if (typeof window !== "undefined") {
+    // 1. Retirer de la liste des agences SaaS
+    const agencies = getSaaSAgencies();
+    const updated = agencies.filter((a) => a.id !== agencyId);
+    saveSaaSAgencies(updated);
+
+    // 2. Supprimer le workspace local isolé de cette agence
+    try {
+      localStorage.removeItem(`gestimmo_workspace_${agencyId}`);
+      localStorage.removeItem(`gestimmo_bank_info_${agencyId}`);
+    } catch {}
+
+    // 3. Retirer les utilisateurs locaux appartenant à cette agence
+    try {
+      const rawUsers = localStorage.getItem("gestimmo_company_users");
+      if (rawUsers) {
+        const users = JSON.parse(rawUsers);
+        if (Array.isArray(users)) {
+          const cleaned = users.filter((u: any) => u.companyId !== agencyId && u.company_id !== agencyId);
+          localStorage.setItem("gestimmo_company_users", JSON.stringify(cleaned));
+        }
+      }
+    } catch {}
+
+    invalidateDatabaseCache();
+    window.dispatchEvent(new Event("storage"));
+  }
+
+  return { ok: remoteOk, error: remoteError };
+}
+
+/**
+ * Met à jour le plan d'abonnement d'une agence côté Supabase (companies.subscription_plan).
+ */
+export async function updateSaaSAgencyInSupabase(
+  agencyId: string,
+  updates: { subscription_plan?: string; name?: string; email?: string; phone?: string; address?: string }
+): Promise<boolean> {
+  if (!isSupabaseConfigured() || typeof window === "undefined") return false;
+  try {
+    const res = await fetch("/api/admin/db-mutate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "update_company", id: agencyId, updates }),
+      cache: "no-store",
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok) {
+      invalidateDatabaseCache();
+      return true;
+    }
+  } catch {}
+  return false;
 }
 
 

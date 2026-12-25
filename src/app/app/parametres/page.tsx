@@ -52,6 +52,7 @@ import {
   createProfile,
   updateProfile,
   deleteProfile,
+  invalidateDatabaseCache,
 } from "@/lib/dataService";
 import { supabase } from "@/lib/supabase";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -849,26 +850,64 @@ export default function SettingsPage() {
         permissions: userPermissions,
       };
 
-      const updatedList = usersList.map((u) => (u.id === editingUser.id ? updatedUser : u));
-      handleSaveUsersList(updatedList);
-
       if (isSupabaseConfigured() && isUuidString(editingUser.id)) {
-        updateProfile(editingUser.id, {
+        // Préserver assignedLogements & gerantPermissions s'ils existent dans gestimmo_equipe
+        let preservedAssigned: string[] = [];
+        try {
+          const rawEq = localStorage.getItem("gestimmo_equipe");
+          const eqList = rawEq ? JSON.parse(rawEq) : [];
+          const eqMatch = Array.isArray(eqList) ? eqList.find((m: any) => m.id === editingUser.id) : null;
+          if (Array.isArray(eqMatch?.assignedLogements)) preservedAssigned = eqMatch.assignedLogements;
+        } catch {}
+
+        const ok = await updateProfile(editingUser.id, {
           full_name: cleanName,
           email: cleanEmail,
           phone: cleanPhone || null,
           role: mapUiRoleToDbRole(userRole),
           permissions: {
             ...userPermissions,
+            assignedLogements: preservedAssigned,
             login: updatedUser.login,
             ...(updatedUser.password && !updatedUser.password.includes("••••")
               ? { password: updatedUser.password }
               : {}),
             status: userStatus,
           },
-        }).catch((err) => console.warn("Erreur mise à jour profil Supabase:", err));
+        });
+        if (!ok) {
+          alert("Erreur : la modification de l'utilisateur n'a pas pu être enregistrée côté serveur.");
+          return;
+        }
       }
 
+      const updatedList = usersList.map((u) => (u.id === editingUser.id ? updatedUser : u));
+      handleSaveUsersList(updatedList);
+
+      // Synchroniser aussi gestimmo_equipe
+      try {
+        const rawEq = localStorage.getItem("gestimmo_equipe");
+        if (rawEq) {
+          const eqList = JSON.parse(rawEq);
+          if (Array.isArray(eqList)) {
+            const nextEq = eqList.map((m: any) =>
+              m.id === editingUser.id
+                ? {
+                    ...m,
+                    name: cleanName,
+                    email: cleanEmail,
+                    phone: cleanPhone,
+                    role: userRole === "Administrateur" ? "Super Admin" : userRole === "Gestionnaire" ? "Gérant" : userRole,
+                    status: userStatus,
+                  }
+                : m
+            );
+            localStorage.setItem("gestimmo_equipe", JSON.stringify(nextEq));
+          }
+        }
+      } catch {}
+
+      invalidateDatabaseCache();
       showToast(`Utilisateur "${cleanName}" mis à jour avec succès.`);
       setIsAddUserModalOpen(false);
       setEditingUser(null);
@@ -950,29 +989,66 @@ export default function SettingsPage() {
     setIsAddUserModalOpen(true);
   };
 
-  const handleDeleteUser = (id: string) => {
+  const handleDeleteUser = async (id: string) => {
+    if (isSupabaseConfigured() && isUuidString(id)) {
+      const ok = await deleteProfile(id);
+      if (!ok) {
+        alert("La suppression de l'utilisateur a échoué côté serveur. Veuillez réessayer.");
+        return;
+      }
+    }
     const updated = usersList.filter((u) => u.id !== id);
     handleSaveUsersList(updated);
-    if (isSupabaseConfigured() && isUuidString(id)) {
-      deleteProfile(id).catch((err) => console.warn("Erreur suppression profil Supabase:", err));
-    }
+
+    // Retirer aussi de gestimmo_equipe
+    try {
+      const rawEq = localStorage.getItem("gestimmo_equipe");
+      if (rawEq) {
+        const eqList = JSON.parse(rawEq);
+        if (Array.isArray(eqList)) {
+          localStorage.setItem("gestimmo_equipe", JSON.stringify(eqList.filter((m: any) => m.id !== id)));
+        }
+      }
+    } catch {}
+
+    invalidateDatabaseCache();
     setUserToDelete(null);
     showToast("Utilisateur supprimé de la gestion d'entreprise.");
   };
 
-  const handleToggleUserStatus = (user: UserAccount) => {
+  const handleToggleUserStatus = async (user: UserAccount) => {
     const nextStatus = user.status === "Actif" ? "Inactif" : "Actif";
-    const updated = usersList.map((u) => (u.id === user.id ? { ...u, status: nextStatus as any } : u));
-    handleSaveUsersList(updated);
     if (isSupabaseConfigured() && isUuidString(user.id)) {
-      updateProfile(user.id, {
+      const ok = await updateProfile(user.id, {
         permissions: {
           ...(user.permissions || getDefaultPermissions(user.role)),
+          login: user.login || user.phone || user.email,
           ...(user.password && !user.password.includes("••••") ? { password: user.password } : {}),
           status: nextStatus,
         },
-      }).catch((err) => console.warn("Erreur mise à jour statut profil Supabase:", err));
+      });
+      if (!ok) {
+        alert("Impossible de modifier le statut de l'utilisateur côté serveur.");
+        return;
+      }
     }
+    const updated = usersList.map((u) => (u.id === user.id ? { ...u, status: nextStatus as any } : u));
+    handleSaveUsersList(updated);
+
+    try {
+      const rawEq = localStorage.getItem("gestimmo_equipe");
+      if (rawEq) {
+        const eqList = JSON.parse(rawEq);
+        if (Array.isArray(eqList)) {
+          localStorage.setItem(
+            "gestimmo_equipe",
+            JSON.stringify(eqList.map((m: any) => (m.id === user.id ? { ...m, status: nextStatus } : m)))
+          );
+        }
+      }
+    } catch {}
+
+    invalidateDatabaseCache();
     showToast(`Statut de ${user.name} passé à "${nextStatus}".`);
   };
 

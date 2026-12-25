@@ -37,6 +37,8 @@ import {
   saveSaaSAgencies,
   syncAgenciesWithSupabase,
   registerNewSaaSAgency,
+  deleteSaaSAgency,
+  updateSaaSAgencyInSupabase,
   getSaaSPayments,
   saveSaaSPayments,
   getSuperAdminCredentials,
@@ -173,7 +175,7 @@ export default function SuperAdminPage() {
     } catch (e) {}
   };
 
-  const handleChangePlan = (agencyId: string, newPlan: SaaSPlanType) => {
+  const handleChangePlan = async (agencyId: string, newPlan: SaaSPlanType) => {
     const newFee = SAAS_PLANS[newPlan].monthlyPrice;
     const updated = agencies.map((a) =>
       a.id === agencyId
@@ -187,6 +189,7 @@ export default function SuperAdminPage() {
     );
     setAgencies(updated);
     saveSaaSAgencies(updated);
+    await updateSaaSAgencyInSupabase(agencyId, { subscription_plan: newPlan });
   };
 
   const handleExtendSubscription = (agency: SaaSAgency, daysToAdd: number) => {
@@ -207,11 +210,20 @@ export default function SuperAdminPage() {
     saveSaaSAgencies(updated);
   };
 
-  const handleDeleteAgency = (agency: SaaSAgency) => {
-    if (!window.confirm(`Voulez-vous vraiment supprimer l'agence "${agency.name}" de la plateforme ?`)) return;
-    const updated = agencies.filter((a) => a.id !== agency.id);
-    setAgencies(updated);
-    saveSaaSAgencies(updated);
+  const handleDeleteAgency = async (agency: SaaSAgency) => {
+    if (
+      !window.confirm(
+        `Voulez-vous vraiment supprimer définitivement l'agence "${agency.name}" et toutes ses données (biens, locataires, utilisateurs) de la plateforme ?`
+      )
+    ) {
+      return;
+    }
+    const res = await deleteSaaSAgency(agency.id);
+    if (!res.ok) {
+      alert(`La suppression de l'agence a échoué : ${res.error || "Erreur serveur"}`);
+      return;
+    }
+    setAgencies(getSaaSAgencies());
   };
 
   const handleToggleSuperAdminMenu = async (agency: SaaSAgency) => {
@@ -323,6 +335,7 @@ export default function SuperAdminPage() {
     );
     setAgencies(updatedAgencies);
     saveSaaSAgencies(updatedAgencies);
+    updateSaaSAgencyInSupabase(targetAgency.id, { subscription_plan: newPaymentForm.plan }).catch(() => {});
     setShowAddPaymentModal(false);
   };
 

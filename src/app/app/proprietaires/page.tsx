@@ -8,7 +8,7 @@ import { useRouter } from "next/navigation";
 import { ensureOwnerCredentials, OwnerCredential, getOwnerLoginLogs, fetchOwnerLoginLogsAsync, clearOwnerLoginLogs, OwnerLoginLogEntry } from "@/lib/ownerCredentials";
 import { usePermissions } from "@/hooks/usePermissions";
 import { AccessDeniedCard } from "@/components/ui/AccessDeniedCard";
-import { fetchOwners, deleteOwner, updateOwner, loadAllDataFromDatabase } from "@/lib/dataService";
+import { fetchOwners, deleteOwner, updateOwner, loadAllDataFromDatabase, invalidateDatabaseCache } from "@/lib/dataService";
 
 const formatFCFA = (amount: number | string) => {
   if (typeof amount === "string") return amount;
@@ -65,10 +65,16 @@ export default function ProprietairesPage() {
   };
 
   const handleDelete = async (id: string) => {
-    await deleteOwner(id);
+    const ok = await deleteOwner(id);
+    if (!ok) {
+      alert("La suppression du propriétaire a échoué côté serveur. Veuillez réessayer.");
+      return;
+    }
     const updated = owners.filter((o) => o.id !== id);
     setOwners(updated);
     localStorage.setItem("gestimmo_proprietaires", JSON.stringify(updated));
+    invalidateDatabaseCache();
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("storage"));
     setSelectedOwnerIds(prev => prev.filter(item => item !== id));
     setConfirmDeleteId(null);
   };
@@ -91,19 +97,39 @@ export default function ProprietairesPage() {
   };
 
   const handleExecuteBulkDelete = async () => {
+    const deletedIds = new Set<string>();
+    let failedCount = 0;
     for (const id of selectedOwnerIds) {
-      await deleteOwner(id);
+      const ok = await deleteOwner(id);
+      if (ok) deletedIds.add(id);
+      else failedCount++;
     }
-    const updatedOwners = owners.filter(o => !selectedOwnerIds.includes(o.id));
+    if (deletedIds.size === 0) {
+      alert("La suppression des propriétaires sélectionnés a échoué côté serveur. Veuillez réessayer.");
+      return;
+    }
+    const updatedOwners = owners.filter(o => !deletedIds.has(o.id));
     setOwners(updatedOwners);
     localStorage.setItem("gestimmo_proprietaires", JSON.stringify(updatedOwners));
+    invalidateDatabaseCache();
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("storage"));
     setSelectedOwnerIds([]);
     setIsBulkDeleteModalOpen(false);
+    if (failedCount > 0) {
+      alert(`${deletedIds.size} propriétaire(s) supprimé(s), mais ${failedCount} suppression(s) ont échoué.`);
+    }
   };
 
   const handleToggleOwnerAccountStatus = async (owner: any) => {
     const currentStatus = owner.accountStatus || "Actif";
     const nextStatus = currentStatus === "Inactif" ? "Actif" : "Inactif";
+    if (owner.id) {
+      const ok = await updateOwner(owner.id, { account_status: nextStatus });
+      if (!ok) {
+        alert("Impossible de modifier le statut du propriétaire dans la base de données.");
+        return;
+      }
+    }
     const updatedOwners = owners.map((o) =>
       (o.id && o.id === owner.id) || (o.name && o.name.trim().toUpperCase() === owner.name?.trim().toUpperCase())
         ? { ...o, accountStatus: nextStatus }
@@ -111,9 +137,8 @@ export default function ProprietairesPage() {
     );
     setOwners(updatedOwners);
     localStorage.setItem("gestimmo_proprietaires", JSON.stringify(updatedOwners));
-    if (owner.id) {
-      await updateOwner(owner.id, { account_status: nextStatus });
-    }
+    invalidateDatabaseCache();
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("storage"));
   };
 
   useEffect(() => {

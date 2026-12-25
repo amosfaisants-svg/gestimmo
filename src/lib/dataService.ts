@@ -20,6 +20,33 @@ export const isSupabaseConfigured = (): boolean => {
   return Boolean(url && url.startsWith('http'));
 };
 
+/**
+ * Exécute une mutation critique (suppression avec nettoyage FK ou mise à jour)
+ * via la route serveur `/api/admin/db-mutate` utilisant la clé Service Role.
+ */
+async function callServerDbMutate(
+  action: string,
+  id: string,
+  updates?: Record<string, any>
+): Promise<{ ok: boolean; error?: string }> {
+  if (typeof window === 'undefined') return { ok: false, error: 'SSR' };
+  try {
+    const res = await fetch('/api/admin/db-mutate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, id, updates }),
+      cache: 'no-store',
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok) {
+      return { ok: true };
+    }
+    return { ok: false, error: data?.error || `HTTP ${res.status}` };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Erreur réseau' };
+  }
+}
+
 // Default Company ID for single-company app context
 export const DEFAULT_COMPANY_ID = '11111111-1111-1111-1111-111111111111';
 
@@ -89,14 +116,33 @@ export const createOwner = async (owner: Database['public']['Tables']['owners'][
 };
 
 export const updateOwner = async (id: string, updates: Database['public']['Tables']['owners']['Update']): Promise<boolean> => {
+  invalidateDatabaseCache();
   if (!isSupabaseConfigured()) return false;
+  const serverRes = await callServerDbMutate('update_owner', id, updates as any);
+  if (serverRes.ok) {
+    invalidateDatabaseCache();
+    return true;
+  }
   const { error } = await (supabase.from('owners') as any).update(updates).eq('id', id);
+  invalidateDatabaseCache();
+  if (error) console.error('updateOwner error:', error);
   return !error;
 };
 
 export const deleteOwner = async (id: string): Promise<boolean> => {
+  invalidateDatabaseCache();
   if (!isSupabaseConfigured()) return false;
+  const serverRes = await callServerDbMutate('delete_owner', id);
+  if (serverRes.ok) {
+    invalidateDatabaseCache();
+    return true;
+  }
+  // Repli client : détacher les références avant suppression
+  await (supabase.from('properties') as any).update({ owner_id: null }).eq('owner_id', id);
+  await (supabase.from('payouts') as any).update({ owner_id: null }).eq('owner_id', id);
   const { error } = await supabase.from('owners').delete().eq('id', id);
+  invalidateDatabaseCache();
+  if (error) console.error('deleteOwner error:', error);
   return !error;
 };
 
@@ -134,8 +180,16 @@ export const updateProperty = async (id: string, updates: Database['public']['Ta
 };
 
 export const deleteProperty = async (id: string): Promise<boolean> => {
+  invalidateDatabaseCache();
   if (!isSupabaseConfigured()) return false;
+  const serverRes = await callServerDbMutate('delete_property', id);
+  if (serverRes.ok) {
+    invalidateDatabaseCache();
+    return true;
+  }
   const { error } = await supabase.from('properties').delete().eq('id', id);
+  invalidateDatabaseCache();
+  if (error) console.error('deleteProperty error:', error);
   return !error;
 };
 
@@ -179,8 +233,16 @@ export const updateUnit = async (id: string, updates: Database['public']['Tables
 };
 
 export const deleteUnit = async (id: string): Promise<boolean> => {
+  invalidateDatabaseCache();
   if (!isSupabaseConfigured()) return false;
+  const serverRes = await callServerDbMutate('delete_unit', id);
+  if (serverRes.ok) {
+    invalidateDatabaseCache();
+    return true;
+  }
   const { error } = await supabase.from('units').delete().eq('id', id);
+  invalidateDatabaseCache();
+  if (error) console.error('deleteUnit error:', error);
   return !error;
 };
 
@@ -218,8 +280,16 @@ export const updateTenant = async (id: string, updates: Database['public']['Tabl
 };
 
 export const deleteTenant = async (id: string): Promise<boolean> => {
+  invalidateDatabaseCache();
   if (!isSupabaseConfigured()) return false;
+  const serverRes = await callServerDbMutate('delete_tenant', id);
+  if (serverRes.ok) {
+    invalidateDatabaseCache();
+    return true;
+  }
   const { error } = await supabase.from('tenants').delete().eq('id', id);
+  invalidateDatabaseCache();
+  if (error) console.error('deleteTenant error:', error);
   return !error;
 };
 
@@ -257,8 +327,16 @@ export const updateLease = async (id: string, updates: Database['public']['Table
 };
 
 export const deleteLease = async (id: string): Promise<boolean> => {
+  invalidateDatabaseCache();
   if (!isSupabaseConfigured()) return false;
+  const serverRes = await callServerDbMutate('delete_lease', id);
+  if (serverRes.ok) {
+    invalidateDatabaseCache();
+    return true;
+  }
   const { error } = await supabase.from('leases').delete().eq('id', id);
+  invalidateDatabaseCache();
+  if (error) console.error('deleteLease error:', error);
   return !error;
 };
 
@@ -523,14 +601,31 @@ export const createProfile = async (profile: Database['public']['Tables']['profi
 };
 
 export const updateProfile = async (id: string, updates: Database['public']['Tables']['profiles']['Update']): Promise<boolean> => {
+  invalidateDatabaseCache();
   if (!isSupabaseConfigured()) return false;
+  const serverRes = await callServerDbMutate('update_profile', id, updates as any);
+  if (serverRes.ok) {
+    invalidateDatabaseCache();
+    return true;
+  }
   const { error } = await (supabase.from('profiles') as any).update(updates).eq('id', id);
+  invalidateDatabaseCache();
+  if (error) console.error('updateProfile error:', error);
   return !error;
 };
 
 export const deleteProfile = async (id: string): Promise<boolean> => {
+  invalidateDatabaseCache();
   if (!isSupabaseConfigured()) return false;
+  const serverRes = await callServerDbMutate('delete_profile', id);
+  if (serverRes.ok) {
+    invalidateDatabaseCache();
+    return true;
+  }
+  await (supabase.from('tenants') as any).update({ profile_id: null }).eq('profile_id', id);
   const { error } = await supabase.from('profiles').delete().eq('id', id);
+  invalidateDatabaseCache();
+  if (error) console.error('deleteProfile error:', error);
   return !error;
 };
 
@@ -1240,6 +1335,10 @@ export const loadAllDataFromDatabase = async (forceRefresh = false): Promise<Ful
           profilePhoneLogin ||
           p.email;
 
+        const assignedList = Array.isArray(remotePerms.assignedLogements)
+          ? remotePerms.assignedLogements
+          : (localMatch?.assignedLogements || []);
+
         return {
           id: p.id,
           companyId: p.company_id || activeCompanyId,
@@ -1250,11 +1349,18 @@ export const loadAllDataFromDatabase = async (forceRefresh = false): Promise<Ful
           login: profileLogin,
           password: realPassword,
           status: remotePerms.status === 'Inactif' ? 'Inactif' : (localMatch?.status || 'Actif'),
-          propertiesCount: localMatch?.propertiesCount || 0,
+          propertiesCount: assignedList.length || localMatch?.propertiesCount || 0,
           performance: localMatch?.performance || 0,
           collected: localMatch?.collected || 0,
-          assignedLogements: localMatch?.assignedLogements || [],
-          gerantPermissions: localMatch?.gerantPermissions || p.permissions || { canViewReceipts: true, canManageContracts: true, canManageDocuments: true, canManageLogements: true }
+          assignedLogements: assignedList,
+          gerantPermissions: remotePerms.canViewReceipts !== undefined
+            ? {
+                canViewReceipts: remotePerms.canViewReceipts !== false,
+                canManageContracts: remotePerms.canManageContracts !== false,
+                canManageDocuments: remotePerms.canManageDocuments !== false,
+                canManageLogements: remotePerms.canManageLogements !== false,
+              }
+            : (localMatch?.gerantPermissions || { canViewReceipts: true, canManageContracts: true, canManageDocuments: true, canManageLogements: true })
         };
       });
 

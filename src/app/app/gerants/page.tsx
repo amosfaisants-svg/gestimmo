@@ -26,8 +26,45 @@ import {
 import Link from "next/link";
 import { usePermissions } from "@/hooks/usePermissions";
 import { AccessDeniedCard } from "@/components/ui/AccessDeniedCard";
-import { loadAllDataFromDatabase, createProfile, deleteProfile } from "@/lib/dataService";
+import { loadAllDataFromDatabase, createProfile, updateProfile, deleteProfile, invalidateDatabaseCache } from "@/lib/dataService";
+import { getActiveCompanyId } from "@/lib/authSession";
+import { getCompanyUsersForAgency, saveCompanyUsersForAgency, getDefaultPermissions, UserAccount } from "@/lib/companyCredentials";
 import { formatUnitDisplay } from "@/lib/utils";
+
+const mapUiRoleToDbRole = (role: string): string => {
+  const rUpper = (role || "").toUpperCase();
+  if (rUpper.includes("ADMIN") || rUpper.includes("SUPER")) return "ADMINISTRATEUR";
+  if (rUpper.includes("COMPTABL")) return "COMPTABLE";
+  if (rUpper.includes("AGENT")) return "AGENT_TERRAIN";
+  return "GESTIONNAIRE";
+};
+
+const mapUiRoleToCompanyUserRole = (role: string): UserAccount["role"] => {
+  const rUpper = (role || "").toUpperCase();
+  if (rUpper.includes("ADMIN") || rUpper.includes("SUPER")) return "Administrateur";
+  if (rUpper.includes("COMPTABL")) return "Comptable";
+  if (rUpper.includes("AGENT")) return "Agent de terrain";
+  return "Gestionnaire";
+};
+
+const buildProfilePermissions = (manager: any) => {
+  const gp = manager.gerantPermissions || {
+    canViewReceipts: true,
+    canManageContracts: true,
+    canManageDocuments: true,
+    canManageLogements: true,
+  };
+  return {
+    canViewReceipts: gp.canViewReceipts ?? true,
+    canManageContracts: gp.canManageContracts ?? true,
+    canManageDocuments: gp.canManageDocuments ?? true,
+    canManageLogements: gp.canManageLogements ?? true,
+    assignedLogements: Array.isArray(manager.assignedLogements) ? manager.assignedLogements : [],
+    login: manager.login || manager.phone || manager.email || "",
+    ...(manager.password && !String(manager.password).includes("••••") ? { password: manager.password } : {}),
+    status: manager.status || "Actif",
+  };
+};
 
 const formatFCFA = (amount: number | string) => {
   if (typeof amount === "string") return amount;
@@ -139,6 +176,16 @@ export default function GerantsPage() {
         const existingList = stored ? JSON.parse(stored) : [];
         const mappedProfiles = dbState.profiles.map((p) => {
           const localMatch = Array.isArray(existingList) ? existingList.find((m: any) => m.id === p.id || m.email?.toLowerCase() === p.email?.toLowerCase()) : null;
+          const remotePerms = (p.permissions || {}) as any;
+          const assignedLogements = Array.isArray(remotePerms.assignedLogements)
+            ? remotePerms.assignedLogements
+            : (localMatch?.assignedLogements || []);
+          const gerantPermissions = {
+            canViewReceipts: remotePerms.canViewReceipts ?? localMatch?.gerantPermissions?.canViewReceipts ?? true,
+            canManageContracts: remotePerms.canManageContracts ?? localMatch?.gerantPermissions?.canManageContracts ?? true,
+            canManageDocuments: remotePerms.canManageDocuments ?? localMatch?.gerantPermissions?.canManageDocuments ?? true,
+            canManageLogements: remotePerms.canManageLogements ?? localMatch?.gerantPermissions?.canManageLogements ?? true,
+          };
           return {
             id: p.id,
             name: p.full_name,
@@ -146,17 +193,17 @@ export default function GerantsPage() {
             phone: p.phone || '',
             email: p.email,
             login:
-              (p.permissions as any)?.login ||
+              remotePerms.login ||
               localMatch?.login ||
               (p.phone ? p.phone.replace(/\s+/g, '') : '') ||
               p.email,
-            password: (p.permissions as any)?.password || localMatch?.password || '••••••••',
-            status: localMatch?.status || 'Actif',
-            propertiesCount: localMatch?.propertiesCount || (localMatch?.assignedLogements?.length || 0),
+            password: remotePerms.password || localMatch?.password || '••••••••',
+            status: remotePerms.status || localMatch?.status || 'Actif',
+            propertiesCount: assignedLogements.length,
             performance: localMatch?.performance || 0,
             collected: localMatch?.collected || 0,
-            assignedLogements: localMatch?.assignedLogements || [],
-            gerantPermissions: localMatch?.gerantPermissions || p.permissions || { canViewReceipts: true, canManageContracts: true, canManageDocuments: true, canManageLogements: true }
+            assignedLogements,
+            gerantPermissions,
           };
         });
         setManagers(mappedProfiles);
@@ -187,12 +234,37 @@ export default function GerantsPage() {
     setTimeout(() => setSuccessToast(null), 3500);
   };
 
-  const handleToggleStatus = (manager: any, e?: React.MouseEvent) => {
+  const handleToggleStatus = async (manager: any, e?: React.MouseEvent) => {
     e?.stopPropagation();
     const nextStatus = manager.status === "Actif" || !manager.status ? "Inactif" : "Actif";
-    const updated = managers.map((m) => (m.id === manager.id ? { ...m, status: nextStatus } : m));
+    const updatedManager = { ...manager, status: nextStatus };
+
+    const ok = await updateProfile(manager.id, {
+      permissions: buildProfilePermissions(updatedManager),
+    });
+
+    if (!ok) {
+      alert("Impossible de mettre à jour le statut dans la base de données. Veuillez réessayer.");
+      return;
+    }
+
+    const updated = managers.map((m) => (m.id === manager.id ? updatedManager : m));
     setManagers(updated);
     localStorage.setItem("gestimmo_equipe", JSON.stringify(updated));
+
+    // Synchroniser aussi gestimmo_company_users
+    try {
+      const companyId = getActiveCompanyId();
+      const companyUsers = getCompanyUsersForAgency(companyId);
+      const nextUsers = companyUsers.map((u) =>
+        u.id === manager.id || (manager.email && u.email?.toLowerCase() === manager.email.toLowerCase())
+          ? { ...u, status: nextStatus as "Actif" | "Inactif" }
+          : u
+      );
+      saveCompanyUsersForAgency(companyId, nextUsers);
+    } catch {}
+
+    invalidateDatabaseCache();
     showToast(`Statut de ${manager.name} passé à "${nextStatus}".`);
   };
 
@@ -206,11 +278,7 @@ export default function GerantsPage() {
     const randomDigits = Math.floor(1000 + Math.random() * 9000);
     const generatedPassword = `Gerant${randomDigits}!`;
 
-    let dbRole = 'GESTIONNAIRE';
-    const rUpper = newRole.toUpperCase();
-    if (rUpper.includes('ADMIN') || rUpper.includes('SUPER')) dbRole = 'ADMINISTRATEUR';
-    else if (rUpper.includes('COMPTABL')) dbRole = 'COMPTABLE';
-    else if (rUpper.includes('AGENT')) dbRole = 'AGENT_TERRAIN';
+    const dbRole = mapUiRoleToDbRole(newRole);
 
     const dbCreated = await createProfile({
       full_name: newName.trim().toUpperCase(),
@@ -222,6 +290,7 @@ export default function GerantsPage() {
         canManageContracts,
         canManageDocuments,
         canManageLogements,
+        assignedLogements: [],
         login: generatedLogin,
         password: generatedPassword,
         status: "Actif",
@@ -255,6 +324,32 @@ export default function GerantsPage() {
     const updatedManagers = [newManager, ...managers];
     setManagers(updatedManagers);
     localStorage.setItem("gestimmo_equipe", JSON.stringify(updatedManagers));
+
+    // Synchroniser aussi gestimmo_company_users pour Paramètres -> Utilisateurs
+    try {
+      const companyId = getActiveCompanyId();
+      const companyUsers = getCompanyUsersForAgency(companyId);
+      const mappedCompanyRole = mapUiRoleToCompanyUserRole(newRole);
+      const nextUsers: UserAccount[] = [
+        ...companyUsers.filter((u) => u.id !== newManagerId),
+        {
+          id: newManagerId,
+          companyId,
+          name: newManager.name,
+          email: newManager.email || generatedLogin,
+          phone: cleanPhone,
+          login: generatedLogin,
+          password: generatedPassword,
+          role: mappedCompanyRole,
+          status: "Actif",
+          dateAdded: newManager.dateAdded,
+          permissions: getDefaultPermissions(mappedCompanyRole),
+        },
+      ];
+      saveCompanyUsersForAgency(companyId, nextUsers);
+    } catch {}
+
+    invalidateDatabaseCache();
     
     setIsModalOpen(false);
     setViewedCredentials({ manager: newManager, isNew: true });
@@ -286,22 +381,34 @@ export default function GerantsPage() {
   };
 
   const executeDeleteManager = async (managerId: string, targetGerantId: string | null) => {
-    await deleteProfile(managerId);
     const managerToDelete = managers.find(m => m.id === managerId);
+    const deleted = await deleteProfile(managerId);
+    if (!deleted) {
+      alert("La suppression de ce collaborateur a échoué côté serveur. Veuillez réessayer.");
+      return;
+    }
+
     const assigned = managerToDelete?.assignedLogements || (managerToDelete?.id === "M-002" ? ["A-101", "V-001"] : []);
 
     let updatedManagers = [...managers];
 
     // Si on réattribue à un autre gérant
     if (targetGerantId && assigned.length > 0) {
+      let targetManagerUpdated: any = null;
       updatedManagers = updatedManagers.map(m => {
         if (m.id === targetGerantId) {
           const existingAssigned = m.assignedLogements || [];
           const mergedAssigned = Array.from(new Set([...existingAssigned, ...assigned]));
-          return { ...m, assignedLogements: mergedAssigned, propertiesCount: mergedAssigned.length };
+          targetManagerUpdated = { ...m, assignedLogements: mergedAssigned, propertiesCount: mergedAssigned.length };
+          return targetManagerUpdated;
         }
         return m;
       });
+      if (targetManagerUpdated) {
+        await updateProfile(targetGerantId, {
+          permissions: buildProfilePermissions(targetManagerUpdated),
+        });
+      }
     }
 
     // Retirer le gérant supprimé
@@ -310,7 +417,22 @@ export default function GerantsPage() {
     setManagers(updatedManagers);
     localStorage.setItem("gestimmo_equipe", JSON.stringify(updatedManagers));
 
+    // Retirer aussi de gestimmo_company_users
+    try {
+      const companyId = getActiveCompanyId();
+      const companyUsers = getCompanyUsersForAgency(companyId);
+      const nextUsers = companyUsers.filter(
+        (u) =>
+          u.id !== managerId &&
+          !(managerToDelete?.email && u.email?.toLowerCase() === managerToDelete.email.toLowerCase())
+      );
+      saveCompanyUsersForAgency(companyId, nextUsers);
+    } catch {}
+
+    invalidateDatabaseCache();
+    setSelectedManagerIds((prev) => prev.filter((id) => id !== managerId));
     setDeleteModalManager(null);
+    showToast(`Collaborateur "${managerToDelete?.name || ""}" supprimé définitivement.`);
   };
 
   const managersWithDynamicData = managers.map(manager => {
@@ -418,28 +540,71 @@ export default function GerantsPage() {
     }
   };
 
-  const executeBulkDeleteManager = (targetGerantId: string | null) => {
-    const selectedSet = new Set(selectedManagerIds);
+  const executeBulkDeleteManager = async (targetGerantId: string | null) => {
+    const deletedIds = new Set<string>();
+    const deletedEmails = new Set<string>();
+    let failedCount = 0;
+
+    for (const id of selectedManagerIds) {
+      const ok = await deleteProfile(id);
+      if (ok) {
+        deletedIds.add(id);
+        const found = managers.find((m) => m.id === id);
+        if (found?.email) deletedEmails.add(found.email.toLowerCase());
+      } else {
+        failedCount++;
+      }
+    }
+
+    if (deletedIds.size === 0) {
+      alert("La suppression des collaborateurs sélectionnés a échoué côté serveur. Veuillez réessayer.");
+      return;
+    }
+
     let updatedManagers = [...managers];
 
     if (targetGerantId && bulkAssignedUnits.length > 0) {
+      let targetManagerUpdated: any = null;
       updatedManagers = updatedManagers.map(m => {
         if (m.id === targetGerantId) {
           const existing = m.assignedLogements || [];
           const merged = Array.from(new Set([...existing, ...bulkAssignedUnits]));
-          return { ...m, assignedLogements: merged, propertiesCount: merged.length };
+          targetManagerUpdated = { ...m, assignedLogements: merged, propertiesCount: merged.length };
+          return targetManagerUpdated;
         }
         return m;
       });
+      if (targetManagerUpdated) {
+        await updateProfile(targetGerantId, {
+          permissions: buildProfilePermissions(targetManagerUpdated),
+        });
+      }
     }
 
-    updatedManagers = updatedManagers.filter(m => !selectedSet.has(m.id));
+    updatedManagers = updatedManagers.filter(m => !deletedIds.has(m.id));
 
     setManagers(updatedManagers);
     localStorage.setItem("gestimmo_equipe", JSON.stringify(updatedManagers));
 
+    // Retirer aussi de gestimmo_company_users
+    try {
+      const companyId = getActiveCompanyId();
+      const companyUsers = getCompanyUsersForAgency(companyId);
+      const nextUsers = companyUsers.filter(
+        (u) => !deletedIds.has(u.id) && !(u.email && deletedEmails.has(u.email.toLowerCase()))
+      );
+      saveCompanyUsersForAgency(companyId, nextUsers);
+    } catch {}
+
+    invalidateDatabaseCache();
     setSelectedManagerIds([]);
     setBulkDeleteModalOpen(false);
+
+    if (failedCount > 0) {
+      alert(`${deletedIds.size} collaborateur(s) supprimé(s), mais ${failedCount} suppression(s) ont échoué côté serveur.`);
+    } else {
+      showToast(`${deletedIds.size} collaborateur(s) supprimé(s) définitivement.`);
+    }
   };
 
   if (!can("parametres", "view")) {
