@@ -134,7 +134,7 @@ export default function LocataireQuittancesPage() {
       }
     }
 
-    // Filter payments strictly for this tenant
+    // Filter payments strictly for this tenant (jamais les reçus d'un ancien locataire du même logement)
     const leaseUnit = (activeLeaseFound?.unit || "").trim().toUpperCase();
     const filtered = allPayments.filter((p: any) => {
       const pTenant = (p.tenant || "").trim().toUpperCase();
@@ -142,7 +142,8 @@ export default function LocataireQuittancesPage() {
       const matchesTenant =
         (user?.id && p.tenantId && String(p.tenantId) === String(user.id)) ||
         (normTenantName && pTenant === normTenantName);
-      const matchesActiveUnit = Boolean(leaseUnit && leaseUnit !== "-" && pUnit === leaseUnit);
+      const hasNoExplicitTenant = !p.tenantId && (!pTenant || pTenant === "INCONNU");
+      const matchesActiveUnit = Boolean(hasNoExplicitTenant && leaseUnit && leaseUnit !== "-" && pUnit === leaseUnit);
       return matchesTenant || matchesActiveUnit;
     });
 

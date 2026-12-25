@@ -173,11 +173,14 @@ export default function LocataireDashboard() {
         const pTenant = (p.tenant || "").trim().toUpperCase();
         const pUnit = (p.unit || "").trim().toUpperCase();
         const isPaid = p.status === "VALIDÉ" || p.status === "PAYÉ";
+        if (!isPaid) return false;
+        if (lease.id && p.leaseId && String(p.leaseId) !== String(lease.id)) return false;
         const matchesTenant =
           (user?.id && p.tenantId && String(p.tenantId) === String(user.id)) ||
           (normName && pTenant === normName);
-        const matchesUnit = Boolean(leaseUnit && leaseUnit !== "-" && pUnit === leaseUnit);
-        return isPaid && (matchesTenant || matchesUnit);
+        const hasNoExplicitTenant = !p.tenantId && (!pTenant || pTenant === "INCONNU");
+        const matchesUnit = Boolean(hasNoExplicitTenant && leaseUnit && leaseUnit !== "-" && pUnit === leaseUnit);
+        return matchesTenant || matchesUnit;
       });
 
       const now = new Date();

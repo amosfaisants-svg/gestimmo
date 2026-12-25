@@ -159,48 +159,97 @@ export const syncPaymentsWithLeases = (paymentsList: any[], leasesList: any[]): 
     if (!p) return p;
     
     const pTenant = (p.tenant || "").toString().trim().toLowerCase();
+    const pTenantId = (p.tenantId || p.tenant_id || "").toString().trim().toLowerCase();
     const pUnit = (p.unit || "").toString().trim().toLowerCase();
     const pLeaseId = (p.leaseId || p.lease_id || "").toString().trim().toLowerCase();
     const pCode = (p.code || "").toString().trim().toLowerCase();
+    const hasExplicitTenant = Boolean(pTenantId || (pTenant && pTenant !== "inconnu"));
 
-    const matchedLease = leasesList.find((l) => {
-      if (!l) return false;
-      const lId = (l.id || "").toString().trim().toLowerCase();
-      const lCode = (l.code || "").toString().trim().toLowerCase();
-      const lTenant = (l.tenant || "").toString().trim().toLowerCase();
-      const lUnit = (l.unit || "").toString().trim().toLowerCase();
+    // Correspondance par ordre STRICT de priorité afin de ne JAMAIS attribuer
+    // les paiements d'un ancien locataire au nouveau locataire du même appartement :
+    // 1. leaseId exact  2. tenantId exact (+ même logement si plusieurs baux)
+    // 3. nom du locataire exact (+ même logement si plusieurs baux)
+    // 4. logement uniquement si le paiement n'a aucun locataire ni bail identifié.
+    let matchedByExactLeaseOrTenantId = false;
+    let matchedLease =
+      (pLeaseId
+        ? leasesList.find((l) => l && (l.id || "").toString().trim().toLowerCase() === pLeaseId)
+        : undefined) ||
+      (pCode
+        ? leasesList.find((l) => l && (l.code || "").toString().trim().toLowerCase() === pCode)
+        : undefined);
 
-      if (pLeaseId && lId && pLeaseId === lId) return true;
-      if (pCode && lCode && pCode === lCode) return true;
-      if (pTenant && lTenant && pTenant === lTenant) return true;
-      if (pUnit && lUnit && (pUnit === lUnit || pUnit.includes(lUnit) || lUnit.includes(pUnit))) return true;
+    if (matchedLease) {
+      matchedByExactLeaseOrTenantId = true;
+    }
 
-      return false;
-    });
+    if (!matchedLease && pTenantId) {
+      const sameTenantLeases = leasesList.filter(
+        (l) => l && (l.tenantId || l.tenant_id || "").toString().trim().toLowerCase() === pTenantId
+      );
+      matchedLease =
+        sameTenantLeases.find((l) => {
+          const lUnit = (l.unit || "").toString().trim().toLowerCase();
+          return pUnit && lUnit && (pUnit === lUnit || pUnit.includes(lUnit) || lUnit.includes(pUnit));
+        }) || sameTenantLeases[0];
+      if (matchedLease) {
+        matchedByExactLeaseOrTenantId = true;
+      }
+    }
+
+    if (!matchedLease && pTenant && pTenant !== "inconnu") {
+      const sameTenantLeases = leasesList.filter(
+        (l) => l && (l.tenant || "").toString().trim().toLowerCase() === pTenant
+      );
+      matchedLease =
+        sameTenantLeases.find((l) => {
+          const lUnit = (l.unit || "").toString().trim().toLowerCase();
+          return pUnit && lUnit && (pUnit === lUnit || pUnit.includes(lUnit) || lUnit.includes(pUnit));
+        }) || sameTenantLeases[0];
+    }
+
+    if (!matchedLease && !hasExplicitTenant && !pLeaseId && pUnit && pUnit !== "-") {
+      matchedLease = leasesList.find((l) => {
+        if (!l) return false;
+        const lUnit = (l.unit || "").toString().trim().toLowerCase();
+        return lUnit && (pUnit === lUnit || pUnit.includes(lUnit) || lUnit.includes(pUnit));
+      });
+    }
 
     if (matchedLease) {
       const leaseMonthlyRent = (Number(matchedLease.rent) || 0) + (Number(matchedLease.charges) || 0);
       const periodLower = (p.period || p.type || "").toString().toLowerCase();
 
-      let targetAmount = leaseMonthlyRent > 0 ? leaseMonthlyRent : p.amount;
+      let targetAmount = p.amount > 0 ? p.amount : (leaseMonthlyRent > 0 ? leaseMonthlyRent : p.amount);
 
-      if (periodLower.includes("caution") || periodLower.includes("dépôt") || periodLower.includes("depot")) {
-        const matchMonths = periodLower.match(/(\d+)\s*mois/);
-        const months = matchMonths ? parseInt(matchMonths[1], 10) : (matchedLease.cautionMonths || matchedLease.caution_months || 2);
-        const baseRent = leaseMonthlyRent > 0 ? leaseMonthlyRent : (p.amount ? p.amount / (months || 1) : 0);
-        targetAmount = months * baseRent;
-      } else if (periodLower.includes("avance")) {
-        const matchMonths = periodLower.match(/(\d+)\s*mois/);
-        const months = matchMonths ? parseInt(matchMonths[1], 10) : (matchedLease.avanceMonths || matchedLease.avance_months || 1);
-        const baseRent = leaseMonthlyRent > 0 ? leaseMonthlyRent : (p.amount ? p.amount / (months || 1) : 0);
-        targetAmount = months * baseRent;
+      if (!p.amount || Number(p.amount) <= 0) {
+        if (periodLower.includes("caution") || periodLower.includes("dépôt") || periodLower.includes("depot")) {
+          const matchMonths = periodLower.match(/(\d+)\s*mois/);
+          const months = matchMonths ? parseInt(matchMonths[1], 10) : (matchedLease.cautionMonths || matchedLease.caution_months || 2);
+          const baseRent = leaseMonthlyRent > 0 ? leaseMonthlyRent : 0;
+          targetAmount = months * baseRent;
+        } else if (periodLower.includes("avance")) {
+          const matchMonths = periodLower.match(/(\d+)\s*mois/);
+          const months = matchMonths ? parseInt(matchMonths[1], 10) : (matchedLease.avanceMonths || matchedLease.avance_months || 1);
+          const baseRent = leaseMonthlyRent > 0 ? leaseMonthlyRent : 0;
+          targetAmount = months * baseRent;
+        }
       }
+
+      // Si le bail est identifié exactement par leaseId/tenantId, restaurer le vrai locataire du bail
+      // (corrige aussi d'anciens reçus éventuellement réattribués en cache local) ; sinon ne jamais écraser p.tenant
+      const preservedTenant = matchedByExactLeaseOrTenantId
+        ? (matchedLease.tenant || p.tenant)
+        : p.tenant && p.tenant.toString().trim() !== "" && p.tenant.toString().trim().toLowerCase() !== "inconnu"
+        ? p.tenant
+        : (matchedLease.tenant || p.tenant);
 
       return {
         ...p,
-        tenant: matchedLease.tenant || p.tenant,
-        unit: matchedLease.unit || p.unit,
-        property: matchedLease.property || p.property,
+        leaseId: p.leaseId || matchedLease.id,
+        tenant: preservedTenant,
+        unit: p.unit && p.unit !== "-" ? p.unit : (matchedLease.unit || p.unit),
+        property: p.property && p.property !== "-" && p.property !== "Inconnu" ? p.property : (matchedLease.property || p.property),
         amount: targetAmount > 0 ? targetAmount : p.amount,
       };
     }
@@ -214,6 +263,7 @@ export const syncPaymentsWithLeases = (paymentsList: any[], leasesList: any[]): 
     if (!lease || (lease.status && lease.status.toString().toUpperCase() !== "ACTIF")) return;
 
     const lTenant = (lease.tenant || "").toString().trim().toLowerCase();
+    const lTenantId = (lease.tenantId || lease.tenant_id || "").toString().trim().toLowerCase();
     const lUnit = (lease.unit || "").toString().trim().toLowerCase();
     const lId = (lease.id || "").toString().trim().toLowerCase();
     if (!lTenant && !lUnit) return;
@@ -226,13 +276,15 @@ export const syncPaymentsWithLeases = (paymentsList: any[], leasesList: any[]): 
       const hasCaution = resultPayments.some((p) => {
         if (!p) return false;
         const pTenant = (p.tenant || "").toString().trim().toLowerCase();
-        const pUnit = (p.unit || "").toString().trim().toLowerCase();
+        const pTenantId = (p.tenantId || p.tenant_id || "").toString().trim().toLowerCase();
         const pLeaseId = (p.leaseId || p.lease_id || "").toString().trim().toLowerCase();
         const pPeriod = (p.period || p.period_month || p.type || "").toString().toLowerCase();
 
-        const matchesLease = (pLeaseId && lId && pLeaseId === lId) ||
-          (pTenant && lTenant && pTenant === lTenant) ||
-          (pUnit && lUnit && (pUnit === lUnit || pUnit.includes(lUnit) || lUnit.includes(pUnit)));
+        // Ne jamais confondre la caution d'un ancien locataire sur le même appartement avec celle du nouveau locataire
+        const matchesLease =
+          (pLeaseId && lId && pLeaseId === lId) ||
+          (pTenantId && lTenantId && pTenantId === lTenantId && (!pLeaseId || !lId || pLeaseId === lId)) ||
+          (pTenant && lTenant && pTenant === lTenant && (!pLeaseId || !lId || pLeaseId === lId));
 
         return matchesLease && (pPeriod.includes("caution") || pPeriod.includes("dépôt") || pPeriod.includes("depot"));
       });
@@ -688,18 +740,29 @@ export const calculateTenantDelay = (
 
   const tId = (tenant?.id || lease.tenant_id || lease.tenantId || "").toString().toLowerCase().trim();
   const tName = (tenant?.name || tenant?.full_name || lease.tenant || "").toString().trim().toLowerCase();
+  const lId = (lease.id || "").toString().toLowerCase().trim();
   const lUnit = (lease.unit || (tenant ? tenant.unit : "") || "").toString().trim().toLowerCase();
 
   const tenantPayments = (payments || []).filter((p: any) => {
     if (!p) return false;
+    const pLeaseId = (p.lease_id || p.leaseId || "").toString().toLowerCase().trim();
     const pTenantId = (p.tenant_id || p.tenantId || "").toString().toLowerCase().trim();
     const pTenantName = (p.tenant || "").toString().trim().toLowerCase();
     const pUnit = (p.unit || "").toString().trim().toLowerCase();
 
+    // Si le paiement appartient explicitement à un autre bail ou à un autre locataire, l'exclure immédiatement
+    if (lId && pLeaseId && lId !== pLeaseId) return false;
+    if (tId && pTenantId && tId !== pTenantId) return false;
+    if (tName && pTenantName && pTenantName !== "inconnu" && pTenantName !== tName && !tName.includes(pTenantName) && !pTenantName.includes(tName)) {
+      return false;
+    }
+
+    const hasExplicitPaymentTenant = Boolean(pTenantId || (pTenantName && pTenantName !== "inconnu"));
     const matchesTenant =
+      (lId && pLeaseId && lId === pLeaseId) ||
       (tId && pTenantId && tId === pTenantId) ||
       (tName && pTenantName && (tName === pTenantName || tName.includes(pTenantName) || pTenantName.includes(tName))) ||
-      (lUnit && pUnit && (lUnit === pUnit || lUnit.includes(pUnit) || pUnit.includes(lUnit)));
+      (!hasExplicitPaymentTenant && !pLeaseId && lUnit && pUnit && (lUnit === pUnit || lUnit.includes(pUnit) || pUnit.includes(lUnit)));
 
     if (!matchesTenant) return false;
 
@@ -778,6 +841,64 @@ export const calculateTenantDelay = (
     currentPeriod,
     monthlyRent,
   };
+};
+
+/**
+ * Détermine si un locataire a déménagé / est archivé (ne doit plus figurer dans la liste active
+ * des locataires et son dossier documentaire doit être en lecture seule).
+ */
+export const isTenantMovedOut = (tenant: any, allLeases: any[] = []): boolean => {
+  if (!tenant) return false;
+
+  const tId = String(tenant.id || "").trim().toLowerCase();
+  const tName = String(tenant.name || tenant.full_name || "").trim().toLowerCase();
+
+  const tenantLeases = (allLeases || []).filter((b: any) => {
+    if (!b) return false;
+    const bTid = String(b.tenantId || b.tenant_id || "").trim().toLowerCase();
+    const bName = String(b.tenant || "").trim().toLowerCase();
+    return (tId && bTid && bTid === tId) || (tName && bName && bName === tName);
+  });
+
+  // S'il dispose d'un bail actif ou en préavis, il est toujours locataire actif
+  const hasActiveLease = tenantLeases.some((b: any) => {
+    const st = String(b.status || "").trim().toUpperCase();
+    return st === "ACTIF" || st === "EN PRÉAVIS" || st === "EN_PRÉAVIS";
+  });
+  if (hasActiveLease) return false;
+
+  if (
+    tenant.accountStatus === "Inactif" ||
+    tenant.status === "INACTIF" ||
+    tenant.status === "ANCIEN LOCATAIRE" ||
+    Boolean(tenant.movedOutAt)
+  ) {
+    return true;
+  }
+
+  if (tenantLeases.some((b: any) => Boolean(b.moveOutReason))) {
+    return true;
+  }
+
+  if (typeof window !== "undefined") {
+    try {
+      const rawOcc = localStorage.getItem("gestimmo_unit_occupancy_history");
+      if (rawOcc) {
+        const occArr = JSON.parse(rawOcc);
+        if (Array.isArray(occArr)) {
+          const hasMoveOutHistory = occArr.some((h: any) => {
+            if (!h) return false;
+            const hTid = String(h.tenantId || "").trim().toLowerCase();
+            const hName = String(h.tenant || "").trim().toLowerCase();
+            return (tId && hTid && hTid === tId) || (tName && hName && hName === tName);
+          });
+          if (hasMoveOutHistory) return true;
+        }
+      }
+    } catch {}
+  }
+
+  return false;
 };
 
 

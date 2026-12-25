@@ -3,19 +3,14 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Badge } from "@/components/ui/Badge";
-import { ArrowLeft, FileText, Calendar, Download, Printer, UserMinus, ShieldCheck, X, MapPin, IdCard, PenLine, CheckCircle2, Save, Trash2, Upload, Eye, FileCheck, Truck, Loader2, Home, Key } from "lucide-react";
+import { ArrowLeft, FileText, Calendar, Download, Printer, UserMinus, ShieldCheck, X, MapPin, IdCard, PenLine, CheckCircle2, Save, Trash2, Upload, Eye, FileCheck, Truck, Loader2, Home, Key, Lock } from "lucide-react";
 import Link from "next/link";
 import { getPdfTemplate, getGenericTemplate, getOrGenerateContratTemplate } from "@/lib/storage";
 import PdfContractEditor from "@/components/ui/PdfContractEditor";
 import { checkAndAutoRenewLeases } from "@/lib/leaseRenewal";
-import { formatUnitDisplay, getLeaseDisplayCode, isUnitOccupied, isUUID } from "@/lib/utils";
+import { formatUnitDisplay, getLeaseDisplayCode, isUnitOccupied, isUUID, calculateTenantDelay, formatFCFA } from "@/lib/utils";
 import { updateLease, updateUnit, createLeaseNotice, invalidateDatabaseCache } from "@/lib/dataService";
 import { saveStoredVaultCredential } from "@/lib/authSession";
-
-const formatFCFA = (amount: number | string) => {
-  if (typeof amount === "string") return amount;
-  return new Intl.NumberFormat("fr-FR", { style: "currency", currency: "XOF", maximumFractionDigits: 0 }).format(amount);
-};
 
 const parseToInputDate = (dateStr?: string | null): string => {
   if (!dateStr || typeof dateStr !== 'string') return "";
@@ -429,7 +424,10 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
 
   if (!lease) return <div className="p-8 text-center text-gray-500">Bail introuvable ou en cours de chargement...</div>;
 
+  const isLeaseTerminated = lease.status === "RÉSILIÉ" || lease.status === "RESILIE";
+
   const openEditModal = () => {
+    if (isLeaseTerminated) return;
     setEditCode(getLeaseDisplayCode(lease));
     setEditStatus(lease.status || "ACTIF");
 
@@ -613,9 +611,13 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
       try {
         const paiements = JSON.parse(storedPaiements);
         const updatedPaiements = paiements.map((p: any) => {
-          const isMatchLease = p.leaseId === lease.id || 
-            (p.unit && lease.unit && p.unit.trim().toLowerCase() === lease.unit.trim().toLowerCase()) ||
-            (p.tenant && lease.tenant && p.tenant.trim().toLowerCase() === lease.tenant.trim().toLowerCase());
+          const isMatchLease =
+            (p.leaseId && lease.id && p.leaseId === lease.id) ||
+            (!p.leaseId &&
+              p.tenant &&
+              lease.tenant &&
+              p.tenant.trim().toLowerCase() === lease.tenant.trim().toLowerCase() &&
+              (!p.unit || !lease.unit || p.unit.trim().toLowerCase() === lease.unit.trim().toLowerCase()));
           
           if (isMatchLease) {
             return {
@@ -660,6 +662,10 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (isLeaseTerminated) {
+      e.target.value = "";
+      return;
+    }
     const file = e.target.files?.[0];
     if (file) {
       const reader = new FileReader();
@@ -689,6 +695,7 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
   };
 
   const handleDeleteDoc = (docId: any) => {
+    if (isLeaseTerminated) return;
     if (window.confirm("Êtes-vous sûr de vouloir supprimer ce document ?")) {
       const updatedDocs = documents.filter((d: any) => d.id !== docId);
       setDocuments(updatedDocs);
@@ -701,6 +708,10 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
   };
 
   const handleImportContract = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (isLeaseTerminated) {
+      e.target.value = "";
+      return;
+    }
     const file = e.target.files?.[0];
     if (file && lease) {
       const reader = new FileReader();
@@ -854,9 +865,41 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
         await updateUnit(resolvedUnitId, { status: "VACANT" });
       }
 
-      // 3. Désactiver le compte du locataire (local + vault)
+      // 3. Désactiver le compte du locataire (local + vault) et récupérer son téléphone + impayés éventuels
       let resolvedTenantId: string = lease.tenantId || "";
+      let resolvedTenantPhone: string =
+        tenantInfo?.phone && tenantInfo.phone !== "Non renseigné" ? String(tenantInfo.phone).trim() : "";
       const normTenantName = String(lease.tenant || "").trim().toLowerCase();
+
+      // Calculer les impayés éventuels du locataire à la date effective du déménagement
+      let unpaidAmountAtExit = 0;
+      let unpaidMonthsAtExit = 0;
+      let unpaidPeriodsAtExit: string[] = [];
+      try {
+        const storedPaiements = localStorage.getItem("gestimmo_paiements");
+        const allPaiements: any[] = storedPaiements ? JSON.parse(storedPaiements) : [];
+        const tenantOnlyPayments = allPaiements.filter((p: any) => {
+          if (!p) return false;
+          const pTid = String(p.tenantId || p.tenant_id || "").trim().toLowerCase();
+          const pName = String(p.tenant || "").trim().toLowerCase();
+          const pLeaseId = String(p.leaseId || p.lease_id || "").trim();
+          const matchByLease = Boolean(lease.id && pLeaseId && pLeaseId === String(lease.id));
+          const matchByTenantId = Boolean(resolvedTenantId && pTid && pTid === resolvedTenantId.toLowerCase());
+          const matchByName = Boolean(normTenantName && pName && pName === normTenantName);
+          return matchByLease || matchByTenantId || matchByName;
+        });
+        const delayAtExit = calculateTenantDelay(
+          { id: resolvedTenantId, name: lease.tenant },
+          { ...lease, status: "ACTIF" },
+          tenantOnlyPayments,
+          isNaN(exitDateObj.getTime()) ? new Date() : exitDateObj
+        );
+        unpaidAmountAtExit = delayAtExit.unpaidAmount || 0;
+        unpaidMonthsAtExit = delayAtExit.unpaidMonths || 0;
+        unpaidPeriodsAtExit = delayAtExit.unpaidPeriods || [];
+      } catch (e) {
+        console.warn("Erreur calcul impayés au déménagement:", e);
+      }
 
       const storedTenants = localStorage.getItem("gestimmo_locataires");
       if (storedTenants) {
@@ -870,6 +913,7 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
             );
             if (matchesId || matchesName) {
               if (!resolvedTenantId && t.id) resolvedTenantId = t.id;
+              if (!resolvedTenantPhone && t.phone) resolvedTenantPhone = String(t.phone).trim();
               return {
                 ...t,
                 accountStatus: "Inactif",
@@ -905,6 +949,10 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
         leaseId: lease.id,
         tenantId: resolvedTenantId || lease.tenantId || "",
         tenant: lease.tenant || "Locataire",
+        tenantPhone: resolvedTenantPhone || "",
+        unpaidAmount: unpaidAmountAtExit,
+        unpaidMonths: unpaidMonthsAtExit,
+        unpaidPeriods: unpaidPeriodsAtExit,
         entryDate: lease.start || "",
         exitDate: formattedExitDate,
         exitDateIso: exitIso,
@@ -994,25 +1042,31 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <label className="bg-primary text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-primary/90 transition-colors flex items-center shadow-sm cursor-pointer">
-            <Upload className="h-4 w-4 mr-2" /> Importer le contrat
-            <input type="file" accept="application/pdf,image/png,image/jpeg" className="hidden" onChange={handleImportContract} />
-          </label>
-          <button 
-            onClick={openEditModal}
-            className="bg-white border border-app-border text-gray-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors flex items-center shadow-sm"
-          >
-            Modifier
-          </button>
+          {!isLeaseTerminated && (
+            <>
+              <label className="bg-primary text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-primary/90 transition-colors flex items-center shadow-sm cursor-pointer">
+                <Upload className="h-4 w-4 mr-2" /> Importer le contrat
+                <input type="file" accept="application/pdf,image/png,image/jpeg" className="hidden" onChange={handleImportContract} />
+              </label>
+              <button 
+                onClick={openEditModal}
+                className="bg-white border border-app-border text-gray-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors flex items-center shadow-sm"
+              >
+                Modifier
+              </button>
+            </>
+          )}
           <button 
             onClick={() => setIsReceiptModalOpen(true)}
             className="bg-white border border-app-border text-gray-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors flex items-center shadow-sm"
           >
             <Printer className="h-4 w-4 mr-2" /> Reçu
           </button>
-          <button onClick={openContractModal} className="bg-white border border-app-border text-gray-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors flex items-center shadow-sm">
-            <Download className="h-4 w-4 mr-2" /> PDF
-          </button>
+          {!isLeaseTerminated && (
+            <button onClick={openContractModal} className="bg-white border border-app-border text-gray-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors flex items-center shadow-sm">
+              <Download className="h-4 w-4 mr-2" /> PDF
+            </button>
+          )}
           {(lease.status === "ACTIF" || lease.status === "EN PRÉAVIS" || lease.status === "EN_PRÉAVIS") && (
             <>
               <button
@@ -1172,12 +1226,18 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
         <div className="space-y-6">
           
           <div className="bg-white p-6 rounded-2xl border border-app-border shadow-sm">
-            <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center justify-between mb-4 gap-2">
               <h2 className="text-lg font-semibold text-gray-900">Documents liés</h2>
-              <label className="text-xs font-medium bg-primary/10 text-primary hover:bg-primary hover:text-white px-3 py-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5">
-                <Upload className="w-3.5 h-3.5" /> Importer contrat
-                <input type="file" accept="application/pdf,image/png,image/jpeg" className="hidden" onChange={handleImportContract} />
-              </label>
+              {isLeaseTerminated ? (
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium bg-gray-100 text-gray-600 px-2.5 py-1 rounded-lg border border-gray-200">
+                  <Lock className="w-3.5 h-3.5" /> Lecture seule
+                </span>
+              ) : (
+                <label className="text-xs font-medium bg-primary/10 text-primary hover:bg-primary hover:text-white px-3 py-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5">
+                  <Upload className="w-3.5 h-3.5" /> Importer contrat
+                  <input type="file" accept="application/pdf,image/png,image/jpeg" className="hidden" onChange={handleImportContract} />
+                </label>
+              )}
             </div>
             
             <div className="space-y-3">
@@ -1202,52 +1262,71 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
                         </div>
                       </div>
                       <div className="shrink-0">
-                        <Badge variant={contractDoc || contractSavedDate ? "success" : "warning"} dot className="whitespace-nowrap">
-                          {contractDoc ? (contractDoc.isImported ? "Importé" : "Signé") : (contractSavedDate ? "Généré" : "À importer")}
+                        <Badge variant={contractDoc || contractSavedDate ? "success" : (isLeaseTerminated ? "default" : "warning")} dot className="whitespace-nowrap">
+                          {contractDoc ? (contractDoc.isImported ? "Importé" : "Signé") : (contractSavedDate ? "Généré" : (isLeaseTerminated ? "Archivé" : "À importer"))}
                         </Badge>
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-200/60 text-xs flex-wrap">
-                      {contractDoc && contractDoc.base64 && (
-                        <button 
-                          onClick={() => setViewingDoc(contractDoc)}
-                          className="px-2.5 py-1 text-gray-700 bg-white border border-app-border rounded-md hover:bg-gray-100 transition-colors flex items-center gap-1 font-medium"
-                        >
-                          <Eye className="w-3.5 h-3.5 text-gray-500" /> Aperçu
-                        </button>
-                      )}
-                      <button 
-                        onClick={openContractModal}
-                        className="px-2.5 py-1 text-primary bg-primary/10 rounded-md hover:bg-primary hover:text-white transition-colors flex items-center gap-1 font-medium"
-                      >
-                        <PenLine className="w-3.5 h-3.5" /> Éditeur
-                      </button>
-                      <label className="px-2.5 py-1 text-gray-700 bg-white border border-app-border rounded-md hover:bg-gray-100 transition-colors flex items-center gap-1 font-medium cursor-pointer">
-                        <Upload className="w-3.5 h-3.5 text-gray-500" /> Remplacer
-                        <input
-                          type="file"
-                          accept=".pdf,application/pdf,image/png,image/jpeg"
-                          className="hidden"
-                          onClick={(e) => { (e.target as HTMLInputElement).value = ''; }}
-                          onChange={handleImportContract}
-                        />
-                      </label>
-                    </div>
+                    {(contractDoc?.base64 || !isLeaseTerminated) && (
+                      <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-200/60 text-xs flex-wrap">
+                        {contractDoc && contractDoc.base64 && (
+                          <button 
+                            onClick={() => setViewingDoc(contractDoc)}
+                            className="px-2.5 py-1 text-gray-700 bg-white border border-app-border rounded-md hover:bg-gray-100 transition-colors flex items-center gap-1 font-medium"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-gray-500" /> Aperçu
+                          </button>
+                        )}
+                        {!isLeaseTerminated && (
+                          <>
+                            <button 
+                              onClick={openContractModal}
+                              className="px-2.5 py-1 text-primary bg-primary/10 rounded-md hover:bg-primary hover:text-white transition-colors flex items-center gap-1 font-medium"
+                            >
+                              <PenLine className="w-3.5 h-3.5" /> Éditeur
+                            </button>
+                            <label className="px-2.5 py-1 text-gray-700 bg-white border border-app-border rounded-md hover:bg-gray-100 transition-colors flex items-center gap-1 font-medium cursor-pointer">
+                              <Upload className="w-3.5 h-3.5 text-gray-500" /> Remplacer
+                              <input
+                                type="file"
+                                accept=".pdf,application/pdf,image/png,image/jpeg"
+                                className="hidden"
+                                onClick={(e) => { (e.target as HTMLInputElement).value = ''; }}
+                                onChange={handleImportContract}
+                              />
+                            </label>
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })()}
 
-              <div className="flex items-center justify-between p-3 border border-app-border rounded-xl group cursor-pointer hover:border-primary transition-colors gap-3 overflow-hidden" onClick={() => openContractModal(12)}>
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <div className="p-2 bg-gray-100 text-gray-600 rounded-lg shrink-0"><FileText className="w-4 h-4" /></div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-medium text-gray-900 truncate" title="Etat_des_lieux_Entree.pdf">Etat_des_lieux_Entree.pdf</p>
-                    <p className="text-xs text-gray-500">Ajouté le {lease.start}</p>
+              {!isLeaseTerminated ? (
+                <div className="flex items-center justify-between p-3 border border-app-border rounded-xl group cursor-pointer hover:border-primary transition-colors gap-3 overflow-hidden" onClick={() => openContractModal(12)}>
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div className="p-2 bg-gray-100 text-gray-600 rounded-lg shrink-0"><FileText className="w-4 h-4" /></div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium text-gray-900 truncate" title="Etat_des_lieux_Entree.pdf">Etat_des_lieux_Entree.pdf</p>
+                      <p className="text-xs text-gray-500">Ajouté le {lease.start}</p>
+                    </div>
                   </div>
+                  <Eye className="w-4 h-4 text-gray-400 group-hover:text-primary transition-colors shrink-0" />
                 </div>
-                <Eye className="w-4 h-4 text-gray-400 group-hover:text-primary transition-colors shrink-0" />
-              </div>
+              ) : (
+                <div className="flex items-center justify-between p-3 border border-app-border rounded-xl bg-gray-50/70 gap-3 overflow-hidden">
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div className="p-2 bg-gray-100 text-gray-500 rounded-lg shrink-0"><FileText className="w-4 h-4" /></div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium text-gray-700 truncate" title="Etat_des_lieux_Entree.pdf">Etat_des_lieux_Entree.pdf</p>
+                      <p className="text-xs text-gray-500">Archivé • {lease.start}</p>
+                    </div>
+                  </div>
+                  <Lock className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+                </div>
+              )}
               
               {documents.filter((d: any) => !d.isContract && (!d.name || !d.name.toLowerCase().includes("contrat"))).map((doc) => (
                 <div key={doc.id} className="flex items-center justify-between p-3 border border-app-border rounded-xl group hover:border-primary transition-colors gap-3 overflow-hidden">
@@ -1262,21 +1341,30 @@ export default function LeaseDetailsPage({ params }: { params: { id: string } })
                     <button onClick={() => setViewingDoc(doc)} className="p-1 text-gray-400 hover:text-primary transition-colors" title="Aperçu">
                       <Eye className="w-4 h-4" />
                     </button>
-                    <button 
-                      onClick={(e) => { e.stopPropagation(); handleDeleteDoc(doc.id); }} 
-                      className="p-1 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors" 
-                      title="Supprimer le document"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    {!isLeaseTerminated && (
+                      <button 
+                        onClick={(e) => { e.stopPropagation(); handleDeleteDoc(doc.id); }} 
+                        className="p-1 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors" 
+                        title="Supprimer le document"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
 
-              <label className="w-full bg-white border border-dashed border-gray-300 text-gray-600 px-4 py-3 rounded-xl text-sm font-medium hover:bg-gray-50 hover:border-primary hover:text-primary transition-colors mt-2 flex justify-center cursor-pointer items-center gap-2">
-                <Upload className="w-4 h-4" /> Uploader un document
-                <input type="file" accept="application/pdf,image/png,image/jpeg" className="hidden" onChange={handleFileUpload} />
-              </label>
+              {!isLeaseTerminated ? (
+                <label className="w-full bg-white border border-dashed border-gray-300 text-gray-600 px-4 py-3 rounded-xl text-sm font-medium hover:bg-gray-50 hover:border-primary hover:text-primary transition-colors mt-2 flex justify-center cursor-pointer items-center gap-2">
+                  <Upload className="w-4 h-4" /> Uploader un document
+                  <input type="file" accept="application/pdf,image/png,image/jpeg" className="hidden" onChange={handleFileUpload} />
+                </label>
+              ) : (
+                <p className="text-xs text-gray-500 bg-gray-50 border border-gray-200 rounded-xl p-3 flex items-center gap-2">
+                  <Lock className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+                  <span>Bail résilié : l&apos;importation et la modification des documents liés sont désactivées.</span>
+                </p>
+              )}
             </div>
           </div>
 

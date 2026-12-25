@@ -9,7 +9,7 @@ import { ensureTenantCredentials, TenantCredential } from "@/lib/tenantCredentia
 import { usePermissions } from "@/hooks/usePermissions";
 import { AccessDeniedCard } from "@/components/ui/AccessDeniedCard";
 import { loadAllDataFromDatabase, createTenant, updateTenant, deleteTenant } from "@/lib/dataService";
-import { formatUnitDisplay, checkTenantHasImportedContract, calculateTenantDelay } from "@/lib/utils";
+import { formatUnitDisplay, checkTenantHasImportedContract, calculateTenantDelay, isTenantMovedOut } from "@/lib/utils";
 
 const formatFCFA = (amount: number | string) => {
   if (typeof amount === "string") return amount;
@@ -252,9 +252,17 @@ function LocatairesPageInner() {
     setIsModalOpen(false);
   };
 
-  const tenantsWithDynamicData = tenants.map((tenant, index) => {
+  // Exclure automatiquement les locataires ayant déménagé (ils restent consultables depuis l'historique d'occupation)
+  const activeTenantsList = tenants.filter((tenant) => !isTenantMovedOut(tenant, baux));
+
+  const tenantsWithDynamicData = activeTenantsList.map((tenant, index) => {
     // Find active lease
-    const activeLease = baux.find(b => b.tenant && tenant.name && b.tenant.trim().toLowerCase() === tenant.name.trim().toLowerCase() && b.status === "ACTIF");
+    const activeLease = baux.find(
+      (b) =>
+        ((tenant.id && b.tenantId && String(b.tenantId) === String(tenant.id)) ||
+          (b.tenant && tenant.name && b.tenant.trim().toLowerCase() === tenant.name.trim().toLowerCase())) &&
+        (b.status === "ACTIF" || b.status === "EN PRÉAVIS" || b.status === "EN_PRÉAVIS")
+    );
     const hasLease = !!activeLease;
     let dynamicUnit = "-";
     let dynamicProperty = "-";
@@ -421,12 +429,12 @@ function LocatairesPageInner() {
           <div className="flex items-center gap-3">
             <h1 className="text-2xl font-bold text-gray-900">Locataires</h1>
             <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-primary-50 text-primary border border-primary/20 shadow-xs">
-              {sortedTenants.length !== tenants.length
-                ? `${sortedTenants.length} sur ${tenants.length} locataire${tenants.length > 1 ? "s" : ""}`
-                : `${tenants.length} locataire${tenants.length > 1 ? "s" : ""}`}
+              {sortedTenants.length !== activeTenantsList.length
+                ? `${sortedTenants.length} sur ${activeTenantsList.length} locataire${activeTenantsList.length > 1 ? "s" : ""}`
+                : `${activeTenantsList.length} locataire${activeTenantsList.length > 1 ? "s" : ""}`}
             </span>
           </div>
-          <p className="text-sm text-gray-500 mt-1">Gérez vos {tenants.length > 0 ? `${tenants.length} ` : ""}locataires et le suivi de leurs paiements.</p>
+          <p className="text-sm text-gray-500 mt-1">Gérez vos {activeTenantsList.length > 0 ? `${activeTenantsList.length} ` : ""}locataires et le suivi de leurs paiements.</p>
         </div>
         <div className="flex items-center gap-3">
           {selectedTenantIds.length > 0 && can("locataires", "delete") && (

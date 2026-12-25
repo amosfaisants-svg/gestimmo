@@ -18,11 +18,12 @@ import {
   ShieldCheck, 
   Plus, 
   File, 
-  Image as ImageIcon 
+  Image as ImageIcon,
+  Lock
 } from "lucide-react";
 import Link from "next/link";
 import { Badge } from "@/components/ui/Badge";
-import { formatFCFA, formatUnitDisplay, checkTenantHasImportedContract, getLeaseDisplayCode } from "@/lib/utils";
+import { formatFCFA, formatUnitDisplay, checkTenantHasImportedContract, getLeaseDisplayCode, isTenantMovedOut } from "@/lib/utils";
 import { saveGenericTemplate, getGenericTemplate } from "@/lib/storage";
 
 const DOCUMENT_TYPES = [
@@ -390,6 +391,7 @@ export default function TenantDocumentsPage({ params }: { params: { id: string }
   });
 
   const activeLease = tenantLeases.find((l: any) => l.status === "ACTIF") || tenantLeases[0];
+  const isArchivedMovedOut = isTenantMovedOut(tenant, tenantLeases);
 
   return (
     <div className="space-y-6 pt-12 md:pt-0 pb-12 max-w-5xl mx-auto">
@@ -452,7 +454,7 @@ export default function TenantDocumentsPage({ params }: { params: { id: string }
       )}
 
       {/* Contract Alert if not yet imported */}
-      {!hasImportedContract && (
+      {!isArchivedMovedOut && !hasImportedContract && (
         <div className="p-5 bg-amber-50/90 border border-amber-200 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-sm animate-in fade-in duration-200">
           <div className="flex items-start gap-3.5">
             <div className="p-2.5 bg-amber-100 text-amber-700 rounded-xl shrink-0 mt-0.5 sm:mt-0">
@@ -524,6 +526,19 @@ export default function TenantDocumentsPage({ params }: { params: { id: string }
       </div>
 
       {/* Main Upload / Import Card */}
+      {isArchivedMovedOut ? (
+        <div className="bg-gray-50 p-6 rounded-2xl border border-gray-200 shadow-sm flex items-center gap-3 text-sm text-gray-700">
+          <div className="p-2.5 bg-gray-200/70 text-gray-600 rounded-xl shrink-0">
+            <Lock className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="font-semibold text-gray-900">Dossier archivé en lecture seule</p>
+            <p className="text-xs text-gray-600 mt-0.5">
+              Ce locataire a déménagé. L&apos;importation, la modification et la suppression des documents liés sont désactivées.
+            </p>
+          </div>
+        </div>
+      ) : (
       <div id="document-upload-card" className="bg-white p-6 rounded-2xl border border-app-border shadow-sm">
         <div className="flex items-center justify-between mb-5 border-b border-app-border pb-4">
           <div>
@@ -667,6 +682,7 @@ export default function TenantDocumentsPage({ params }: { params: { id: string }
           </div>
         </form>
       </div>
+      )}
 
       {/* Existing Documents List */}
       <div className="bg-white rounded-2xl border border-app-border shadow-sm overflow-hidden flex flex-col">
@@ -774,14 +790,16 @@ export default function TenantDocumentsPage({ params }: { params: { id: string }
                     >
                       <Download className="w-3.5 h-3.5" /> Télécharger
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteDocument(doc)}
-                      className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                      title="Supprimer ce document"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    {!isArchivedMovedOut && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteDocument(doc)}
+                        className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                        title="Supprimer ce document"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
               );

@@ -2,9 +2,9 @@
 
 import { useState, useEffect } from "react";
 import { Badge } from "@/components/ui/Badge";
-import { ArrowLeft, Phone, Mail, MapPin, FileText, CreditCard, Clock, CheckCircle2, AlertCircle, FileCheck, IdCard, Plus, Calendar, X, Save, Trash2, Pencil, Download, AlertTriangle, Video, MessageSquare, Eye, Upload, FileWarning, Sliders } from "lucide-react";
+import { ArrowLeft, Phone, Mail, MapPin, FileText, CreditCard, Clock, CheckCircle2, AlertCircle, FileCheck, IdCard, Plus, Calendar, X, Save, Trash2, Pencil, Download, AlertTriangle, Video, MessageSquare, Eye, Upload, FileWarning, Sliders, Lock } from "lucide-react";
 import Link from "next/link";
-import { cn, formatUnitDisplay, syncPaymentsWithLeases, sortPaymentsDesc, getPaymentDisplayCode, getLeaseDisplayCode, getIncidentDisplayCode, checkTenantHasImportedContract, isUnitOccupied } from "@/lib/utils";
+import { cn, formatUnitDisplay, syncPaymentsWithLeases, sortPaymentsDesc, getPaymentDisplayCode, getLeaseDisplayCode, getIncidentDisplayCode, checkTenantHasImportedContract, isUnitOccupied, isTenantMovedOut } from "@/lib/utils";
 import { deleteIncident, updateIncident, loadAllDataFromDatabase } from "@/lib/dataService";
 import { isImageFile, getFileSource } from "@/lib/imageCompressor";
 import { isOnlinePaymentEnabledForTenant, setTenantOnlinePaymentEnabled } from "@/lib/portalSettings";
@@ -174,8 +174,17 @@ const getLeaseMonthOptions = (selectedLease: any, payments: any[]) => {
   const paidPeriodLabels: string[] = [];
 
   payments.forEach((p) => {
-    const matchTenant = p.tenant && selectedLease.tenant && p.tenant.trim().toLowerCase() === selectedLease.tenant.trim().toLowerCase();
-    const matchUnit = p.unit && selectedLease.unit && p.unit.trim().toLowerCase() === selectedLease.unit.trim().toLowerCase();
+    if (selectedLease.id && p.leaseId && String(p.leaseId) !== String(selectedLease.id)) return;
+    const pTenantLower = (p.tenant || "").trim().toLowerCase();
+    const lTenantLower = (selectedLease.tenant || "").trim().toLowerCase();
+    const matchTenant = Boolean(
+      (selectedLease.tenantId && p.tenantId && String(p.tenantId) === String(selectedLease.tenantId)) ||
+      (pTenantLower && lTenantLower && pTenantLower === lTenantLower)
+    );
+    const hasNoExplicitTenant = !p.tenantId && (!pTenantLower || pTenantLower === "inconnu");
+    const matchUnit = Boolean(
+      hasNoExplicitTenant && p.unit && selectedLease.unit && p.unit.trim().toLowerCase() === selectedLease.unit.trim().toLowerCase()
+    );
     const isPaidStatus = p.status === "VALIDÉ" || p.status === "PAYÉ" || p.status === "EN ATTENTE";
 
     if ((matchTenant || matchUnit) && isPaidStatus) {
@@ -244,8 +253,17 @@ const checkPreviousMonthPaid = (selectedLease: any, selectedPeriodStr: string, p
   }
 
   const isPaid = payments.some((p) => {
-    const matchTenant = p.tenant && selectedLease.tenant && p.tenant.trim().toLowerCase() === selectedLease.tenant.trim().toLowerCase();
-    const matchUnit = p.unit && selectedLease.unit && p.unit.trim().toLowerCase() === selectedLease.unit.trim().toLowerCase();
+    if (selectedLease.id && p.leaseId && String(p.leaseId) !== String(selectedLease.id)) return false;
+    const pTenantLower = (p.tenant || "").trim().toLowerCase();
+    const lTenantLower = (selectedLease.tenant || "").trim().toLowerCase();
+    const matchTenant = Boolean(
+      (selectedLease.tenantId && p.tenantId && String(p.tenantId) === String(selectedLease.tenantId)) ||
+      (pTenantLower && lTenantLower && pTenantLower === lTenantLower)
+    );
+    const hasNoExplicitTenant = !p.tenantId && (!pTenantLower || pTenantLower === "inconnu");
+    const matchUnit = Boolean(
+      hasNoExplicitTenant && p.unit && selectedLease.unit && p.unit.trim().toLowerCase() === selectedLease.unit.trim().toLowerCase()
+    );
     const isPaidStatus = p.status === "VALIDÉ" || p.status === "PAYÉ" || p.status === "EN ATTENTE";
 
     if ((matchTenant || matchUnit) && isPaidStatus) {
@@ -1101,6 +1119,7 @@ const formatPeriodLabel = (periodStr: string) => {
   let statusVariant: "success" | "danger" | "alert" | "warning" | "info" | "default" = "default";
   
   const hasActiveLease = tenantLeases.some((l: any) => l.status === "ACTIF");
+  const isArchivedMovedOut = isTenantMovedOut(tenant, tenantLeases);
   if (hasActiveLease) {
     if (computedDebt > 0) {
       computedStatus = "EN RETARD";
@@ -1146,21 +1165,23 @@ const formatPeriodLabel = (periodStr: string) => {
           </div>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          <Link
-            href={`/app/locataires/${tenant.id}/documents`}
-            className="bg-white border border-app-border text-gray-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors flex items-center shadow-sm"
-          >
-            <Upload className="h-4 w-4 mr-2 text-primary" /> Importer documents
-          </Link>
+          {!isArchivedMovedOut && (
+            <Link
+              href={`/app/locataires/${tenant.id}/documents`}
+              className="bg-white border border-app-border text-gray-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors flex items-center shadow-sm"
+            >
+              <Upload className="h-4 w-4 mr-2 text-primary" /> Importer documents
+            </Link>
+          )}
           {(() => {
-            const hasActiveLease = tenantLeases.some((l: any) => l.status === "ACTIF");
+            const hasActiveLeaseBtn = tenantLeases.some((l: any) => l.status === "ACTIF");
             return (
               <button 
                 type="button" 
                 onClick={openPaymentModal}
-                disabled={!hasActiveLease}
+                disabled={!hasActiveLeaseBtn}
                 className="bg-primary text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-primary/90 transition-colors flex items-center shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
-                title={!hasActiveLease ? "Le locataire n'a aucun bail actif." : ""}
+                title={!hasActiveLeaseBtn ? "Le locataire n'a aucun bail actif." : ""}
               >
                 <CreditCard className="h-4 w-4 mr-2" /> Encaisser
               </button>
@@ -1169,8 +1190,18 @@ const formatPeriodLabel = (periodStr: string) => {
         </div>
       </div>
 
-      {/* Alerte contrat non importé */}
-      {!checkTenantHasImportedContract(tenant, tenantLeases) && (
+      {/* Bandeau archive si le locataire a déménagé */}
+      {isArchivedMovedOut && (
+        <div className="p-4 bg-gray-100 border border-gray-200 rounded-2xl flex items-center gap-3 text-gray-700 text-xs font-medium">
+          <Lock className="w-4 h-4 text-gray-500 shrink-0" />
+          <span>
+            <strong>Ancien locataire (déménagé)</strong> — Ce dossier est archivé en lecture seule. L&apos;importation et la modification des documents liés sont désactivées.
+          </span>
+        </div>
+      )}
+
+      {/* Alerte contrat non importé (uniquement pour les locataires actifs / en attente) */}
+      {!isArchivedMovedOut && !checkTenantHasImportedContract(tenant, tenantLeases) && (
         <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs animate-in fade-in duration-200">
           <div className="flex items-center gap-3">
             <div className="p-2 bg-amber-100 text-amber-700 rounded-lg shrink-0">
@@ -2054,13 +2085,19 @@ const formatPeriodLabel = (periodStr: string) => {
                 <h2 className="text-lg font-semibold text-gray-900">Documents du locataire</h2>
                 <p className="text-xs text-gray-400 mt-0.5">Documents personnels ajoutés manuellement</p>
               </div>
-              <button 
-                onClick={() => setIsAddDocumentModalOpen(true)}
-                className="bg-primary text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-primary/90 transition-colors flex items-center shadow-sm"
-              >
-                <Plus className="h-4 w-4 mr-2" />
-                Ajouter
-              </button>
+              {isArchivedMovedOut ? (
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium bg-gray-100 text-gray-600 px-2.5 py-1 rounded-lg border border-gray-200">
+                  <Lock className="w-3.5 h-3.5" /> Lecture seule
+                </span>
+              ) : (
+                <button 
+                  onClick={() => setIsAddDocumentModalOpen(true)}
+                  className="bg-primary text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-primary/90 transition-colors flex items-center shadow-sm"
+                >
+                  <Plus className="h-4 w-4 mr-2" />
+                  Ajouter
+                </button>
+              )}
             </div>
             <div className="space-y-3">
               {tenant.documents && tenant.documents.length > 0 ? (
@@ -2092,16 +2129,18 @@ const formatPeriodLabel = (periodStr: string) => {
                       >
                         Télécharger
                       </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteDocument(doc.id);
-                        }}
-                        className="text-gray-400 hover:text-red-500 transition-colors p-1.5 rounded-md hover:bg-red-50"
-                        title="Supprimer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {!isArchivedMovedOut && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteDocument(doc.id);
+                          }}
+                          className="text-gray-400 hover:text-red-500 transition-colors p-1.5 rounded-md hover:bg-red-50"
+                          title="Supprimer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))
@@ -2155,13 +2194,15 @@ const formatPeriodLabel = (periodStr: string) => {
                       ) : (
                         <span className="text-xs text-gray-400 cursor-not-allowed whitespace-nowrap" title="Fichier sans contenu binaire">Indisponible</span>
                       )}
-                      <button
-                        onClick={() => handleDeleteLeaseDoc(doc)}
-                        className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors ml-1"
-                        title="Supprimer le document"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {!isArchivedMovedOut && (
+                        <button
+                          onClick={() => handleDeleteLeaseDoc(doc)}
+                          className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors ml-1"
+                          title="Supprimer le document"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}

@@ -2,15 +2,10 @@
 
 import { useState, useEffect } from "react";
 import { Badge } from "@/components/ui/Badge";
-import { ArrowLeft, MapPin, Pencil, Trash2, Home, FileText, Calendar, Key, X, Save } from "lucide-react";
+import { ArrowLeft, MapPin, Pencil, Trash2, Home, FileText, Calendar, Key, X, Save, Phone } from "lucide-react";
 import Link from "next/link";
-import { formatUnitDisplay, getLeaseDisplayCode } from "@/lib/utils";
+import { formatUnitDisplay, getLeaseDisplayCode, calculateTenantDelay, parsePaymentDateToTimestamp, formatFCFA } from "@/lib/utils";
 import { updateUnit, loadAllDataFromDatabase } from "@/lib/dataService";
-
-const formatFCFA = (amount: number | string) => {
-  if (typeof amount === "string") return amount;
-  return new Intl.NumberFormat("fr-FR", { style: "currency", currency: "XOF", maximumFractionDigits: 0 }).format(amount);
-};
 
 const defaultUnits = [
   { id: "A-101", property: "Résidence Les Flamboyants", propertyId: "B-001", type: "3 Pièces", floor: "RDC", rent: 150000, charges: 15000, status: "OCCUPÉ", description: "Magnifique appartement de 3 pièces situé au RDC, avec une cour privative et accès direct à la piscine." },
@@ -76,6 +71,80 @@ export default function UnitDetailsPage({ params }: { params: { id: string } }) 
       const allBaux: any[] = storedBaux ? JSON.parse(storedBaux) : [];
       const unitBaux = allBaux.filter((b: any) => matchesThisUnit(b.unitId, b.unit));
 
+      const storedTenants = localStorage.getItem("gestimmo_locataires");
+      const allTenants: any[] = storedTenants ? JSON.parse(storedTenants) : [];
+
+      const storedPaiements = localStorage.getItem("gestimmo_paiements");
+      const allPaiements: any[] = storedPaiements ? JSON.parse(storedPaiements) : [];
+
+      const resolveTenantPhone = (tenantId?: string | null, tenantName?: string | null, savedPhone?: string | null): string => {
+        if (savedPhone && savedPhone.trim() && savedPhone !== "Non renseigné") return savedPhone.trim();
+        const normN = String(tenantName || "").trim().toLowerCase();
+        const tMatch = allTenants.find(
+          (t: any) =>
+            (tenantId && t.id && String(t.id) === String(tenantId)) ||
+            (normN && String(t.name || t.full_name || "").trim().toLowerCase() === normN)
+        );
+        return tMatch?.phone ? String(tMatch.phone).trim() : "";
+      };
+
+      const computeUnpaidForHistoryItem = (
+        leaseObj: any,
+        tenantId?: string | null,
+        tenantName?: string | null,
+        exitDateRaw?: string | null,
+        savedAmount?: number,
+        savedMonths?: number,
+        savedPeriods?: string[]
+      ): { unpaidAmount: number; unpaidMonths: number; unpaidPeriods: string[] } => {
+        if (typeof savedAmount === "number") {
+          return {
+            unpaidAmount: savedAmount,
+            unpaidMonths: typeof savedMonths === "number" ? savedMonths : 0,
+            unpaidPeriods: Array.isArray(savedPeriods) ? savedPeriods : [],
+          };
+        }
+        if (!leaseObj) {
+          return { unpaidAmount: 0, unpaidMonths: 0, unpaidPeriods: [] };
+        }
+        const normN = String(tenantName || leaseObj.tenant || "").trim().toLowerCase();
+        const tidLower = String(tenantId || leaseObj.tenantId || "").trim().toLowerCase();
+        const tenantOnlyPayments = allPaiements.filter((p: any) => {
+          if (!p) return false;
+          const pLeaseId = String(p.leaseId || p.lease_id || "").trim();
+          const pTid = String(p.tenantId || p.tenant_id || "").trim().toLowerCase();
+          const pName = String(p.tenant || "").trim().toLowerCase();
+          return (
+            (leaseObj.id && pLeaseId && pLeaseId === String(leaseObj.id)) ||
+            (tidLower && pTid && pTid === tidLower) ||
+            (normN && pName && pName === normN)
+          );
+        });
+
+        let refDate = new Date();
+        if (exitDateRaw) {
+          const ts = parsePaymentDateToTimestamp(exitDateRaw);
+          if (ts) {
+            refDate = new Date(ts);
+          } else {
+            const parsed = new Date(exitDateRaw);
+            if (!isNaN(parsed.getTime())) refDate = parsed;
+          }
+        }
+
+        const delay = calculateTenantDelay(
+          { id: tenantId || leaseObj.tenantId, name: tenantName || leaseObj.tenant },
+          { ...leaseObj, status: "ACTIF" },
+          tenantOnlyPayments,
+          refDate
+        );
+        return {
+          unpaidAmount: delay.unpaidAmount || 0,
+          unpaidMonths: delay.unpaidMonths || 0,
+          unpaidPeriods: delay.unpaidPeriods || [],
+        };
+      };
+
       // Charger l'historique explicite d'occupation (déménagements enregistrés)
       let explicitOccupancyHistory: any[] = [];
       try {
@@ -93,10 +162,25 @@ export default function UnitDetailsPage({ params }: { params: { id: string } }) 
 
       explicitOccupancyHistory.forEach((h: any) => {
         const key = h.leaseId ? `moveout-${h.leaseId}` : h.id;
+        const linkedLease = unitBaux.find((b: any) => h.leaseId && b.id === h.leaseId);
+        const phone = resolveTenantPhone(h.tenantId, h.tenant, h.tenantPhone);
+        const unpaidInfo = computeUnpaidForHistoryItem(
+          linkedLease,
+          h.tenantId,
+          h.tenant,
+          h.exitDateIso || h.exitDate || h.date,
+          h.unpaidAmount,
+          h.unpaidMonths,
+          h.unpaidPeriods
+        );
         historyMap.set(key, {
           id: h.id || key,
           type: h.type || "Déménagement",
           tenant: h.tenant || "Ancien locataire",
+          phone,
+          unpaidAmount: unpaidInfo.unpaidAmount,
+          unpaidMonths: unpaidInfo.unpaidMonths,
+          unpaidPeriods: unpaidInfo.unpaidPeriods,
           date: h.exitDate || h.date || "-",
           note:
             h.note ||
@@ -107,20 +191,36 @@ export default function UnitDetailsPage({ params }: { params: { id: string } }) 
 
       unitBaux.forEach((b: any) => {
         const isActiveStatus = b.status === "ACTIF" || b.status === "Actif" || b.status === "EN PRÉAVIS" || b.status === "EN_PRÉAVIS";
+        const phone = resolveTenantPhone(b.tenantId, b.tenant);
         if (isActiveStatus) {
+          const currentUnpaid = computeUnpaidForHistoryItem(b, b.tenantId, b.tenant, null);
           historyMap.set(`active-${b.id}`, {
             id: `active-${b.id}`,
             type: "Entrée",
             tenant: b.tenant,
+            phone,
+            unpaidAmount: currentUnpaid.unpaidAmount,
+            unpaidMonths: currentUnpaid.unpaidMonths,
+            unpaidPeriods: currentUnpaid.unpaidPeriods,
             date: b.start || "-",
             note: b.status === "ACTIF" || b.status === "Actif" ? "Bail en cours" : "Bail en préavis",
             tenantId: b.tenantId,
           });
         } else if (!historyMap.has(`moveout-${b.id}`)) {
+          const exitUnpaid = computeUnpaidForHistoryItem(
+            b,
+            b.tenantId,
+            b.tenant,
+            b.endDate || b.terminatedAt || b.end
+          );
           historyMap.set(`ended-${b.id}`, {
             id: `ended-${b.id}`,
             type: b.moveOutReason ? "Déménagement" : "Sortie",
             tenant: b.tenant,
+            phone,
+            unpaidAmount: exitUnpaid.unpaidAmount,
+            unpaidMonths: exitUnpaid.unpaidMonths,
+            unpaidPeriods: exitUnpaid.unpaidPeriods,
             date: b.terminatedAt || b.end || b.start || "-",
             note: b.moveOutReason
               ? `${b.moveOutReason}${b.start ? ` (entré le ${b.start})` : ""}`
@@ -135,9 +235,6 @@ export default function UnitDetailsPage({ params }: { params: { id: string } }) 
       const active = unitBaux.find(
         (b: any) => b.status === "ACTIF" || b.status === "Actif" || b.status === "actif" || b.status === "EN PRÉAVIS" || b.status === "EN_PRÉAVIS"
       );
-
-      const storedTenants = localStorage.getItem("gestimmo_locataires");
-      const allTenants: any[] = storedTenants ? JSON.parse(storedTenants) : [];
 
       let foundTenant: any = null;
       if (active) {
@@ -331,7 +428,7 @@ export default function UnitDetailsPage({ params }: { params: { id: string } }) 
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         {/* Left Column */}
-        <div className="xl:col-span-2 space-y-6">
+        <div className={`${activeTab === "history" ? "xl:col-span-3" : "xl:col-span-2"} space-y-6`}>
           
           {activeTab !== "history" && (
           <div className="bg-white p-6 rounded-2xl border border-app-border shadow-sm">
@@ -363,16 +460,18 @@ export default function UnitDetailsPage({ params }: { params: { id: string } }) 
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-primary-50/30 text-xs text-gray-500 uppercase tracking-wider border-b border-app-border">
-                    <th className="px-6 py-3 font-medium">Type</th>
-                    <th className="px-6 py-3 font-medium">Date</th>
-                    <th className="px-6 py-3 font-medium">Locataire</th>
-                    <th className="px-6 py-3 font-medium">Notes</th>
+                    <th className="px-6 py-4 font-medium">Type</th>
+                    <th className="px-6 py-4 font-medium text-center">Date</th>
+                    <th className="px-6 py-4 font-medium">Locataire</th>
+                    <th className="px-6 py-4 font-medium text-center">Téléphone</th>
+                    <th className="px-6 py-4 font-medium text-center">Impayés</th>
+                    <th className="px-6 py-4 font-medium">Notes</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-app-border">
                   {history.length > 0 ? history.map((item) => (
                     <tr key={item.id} className="hover:bg-gray-50/50 transition-colors">
-                      <td className="px-6 py-3 whitespace-nowrap text-sm">
+                      <td className="px-6 py-4 whitespace-nowrap text-sm">
                         <Badge
                           dot
                           variant={
@@ -386,10 +485,10 @@ export default function UnitDetailsPage({ params }: { params: { id: string } }) 
                           {item.type}
                         </Badge>
                       </td>
-                      <td className="px-6 py-3 whitespace-nowrap text-sm text-gray-600">
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-600 text-center">
                         {item.date}
                       </td>
-                      <td className="px-6 py-3 whitespace-nowrap text-sm font-medium text-gray-900">
+                      <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">
                         {item.tenantId ? (
                           <Link href={`/app/locataires/${item.tenantId}`} className="hover:text-primary hover:underline">
                             {item.tenant}
@@ -398,13 +497,47 @@ export default function UnitDetailsPage({ params }: { params: { id: string } }) 
                           item.tenant
                         )}
                       </td>
-                      <td className="px-6 py-3 whitespace-nowrap text-sm text-gray-500">
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-600 text-center">
+                        {item.phone ? (
+                          <a
+                            href={`tel:${item.phone.replace(/\s+/g, "")}`}
+                            className="inline-flex items-center gap-1.5 text-gray-700 hover:text-primary font-medium transition-colors"
+                          >
+                            <Phone className="h-3.5 w-3.5 text-gray-400 shrink-0" />
+                            <span>{item.phone}</span>
+                          </a>
+                        ) : (
+                          <span className="text-gray-400">—</span>
+                        )}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-center">
+                        {item.unpaidAmount > 0 ? (
+                          <div className="inline-flex flex-col items-center gap-1">
+                            <Badge dot variant="danger">
+                              {formatFCFA(item.unpaidAmount)}
+                            </Badge>
+                            {item.unpaidMonths > 0 && (
+                              <span
+                                className="text-[11px] text-red-600 font-medium max-w-[180px] truncate"
+                                title={Array.isArray(item.unpaidPeriods) ? item.unpaidPeriods.join(", ") : ""}
+                              >
+                                {item.unpaidMonths} mois impayé{item.unpaidMonths > 1 ? "s" : ""}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <Badge dot variant="success">
+                            {item.type === "Entrée" ? "À jour" : "Soldé (0 F CFA)"}
+                          </Badge>
+                        )}
+                      </td>
+                      <td className="px-6 py-4 text-sm text-gray-500 min-w-[220px] max-w-xs">
                         {item.note}
                       </td>
                     </tr>
                   )) : (
                     <tr>
-                      <td colSpan={4} className="px-6 py-8 text-center text-gray-500 text-sm">
+                      <td colSpan={6} className="px-6 py-8 text-center text-gray-500 text-sm">
                         Aucun historique pour ce logement.
                       </td>
                     </tr>
