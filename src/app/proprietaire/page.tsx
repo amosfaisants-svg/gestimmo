@@ -22,6 +22,7 @@ export default function ProprietaireDashboard() {
     totalUnits: 0,
     propertiesCount: 0,
     status: "EN ATTENTE",
+    nextPayoutDateLabel: "",
   });
   const [messagesList, setMessagesList] = useState<UserMessage[]>([]);
   const [selectedMsgForModal, setSelectedMsgForModal] = useState<UserMessage | null>(null);
@@ -96,7 +97,12 @@ export default function ProprietaireDashboard() {
 
       const totalUnits = myLogements.length > 0 ? myLogements.length : myBiens.reduce((sum, b) => sum + (b.units || 1), 0);
       const occupiedUnits = myLogements.filter((l) => {
-        const isOccup = (l.status || "").trim().toLowerCase().includes("occup");
+        const rawSt = (l.status || "")
+          .trim()
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "");
+        const isOccup = !rawSt.includes("non occup") && !rawSt.includes("inoccup") && rawSt.includes("occup");
         const hasTenant = l.tenant && l.tenant !== "-" && l.tenant !== "—";
         const hasActiveLease = baux.some((b: any) => 
           ((b.status || "").trim().toUpperCase() === "ACTIF" || (b.status || "").trim().toUpperCase() === "EN PRÉAVIS") &&
@@ -146,6 +152,16 @@ export default function ProprietaireDashboard() {
       const hasActivity = grossRevenue > 0 || totalPaid > 0;
       const status = !hasActivity ? "AUCUN LOYER" : pendingPayout < 1 ? "EFFECTUÉ" : "EN ATTENTE";
 
+      // Calcul dynamique de la prochaine date de reversement (le 10 du mois en cours si <= 10, sinon le 10 du mois suivant)
+      const now = new Date();
+      const payoutYear = now.getDate() > 10 && now.getMonth() === 11 ? now.getFullYear() + 1 : now.getFullYear();
+      const payoutMonth = now.getDate() > 10 ? (now.getMonth() + 1) % 12 : now.getMonth();
+      const MONTH_NAMES_FR = [
+        "Janvier", "Février", "Mars", "Avril", "Mai", "Juin",
+        "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre",
+      ];
+      const nextPayoutDateLabel = `10 ${MONTH_NAMES_FR[payoutMonth]} ${payoutYear}`;
+
       setStats({
         pendingPayout,
         grossRevenue,
@@ -154,6 +170,7 @@ export default function ProprietaireDashboard() {
         totalUnits,
         propertiesCount: myBiens.length,
         status,
+        nextPayoutDateLabel,
       });
 
       // Load messages
@@ -212,7 +229,13 @@ export default function ProprietaireDashboard() {
               >
                 {stats.status === "EFFECTUÉ" ? "Reversé" : stats.status === "AUCUN LOYER" ? "Aucun loyer" : "En attente"}
               </Badge>
-              {stats.status === "EFFECTUÉ" ? "Tous vos reversements sont à jour" : "Prévu pour le 10 Octobre 2026"}
+              {stats.status === "EFFECTUÉ"
+                ? "Tous vos reversements sont à jour"
+                : stats.status === "AUCUN LOYER"
+                ? "Aucun loyer encaissé pour le moment"
+                : stats.nextPayoutDateLabel
+                ? `Prévu pour le ${stats.nextPayoutDateLabel}`
+                : "Reversement en attente"}
             </p>
             {canViewPendingRents && stats.pendingPayout > 0 && (
               <div className="mt-4 pt-3 border-t border-gray-700/60">
